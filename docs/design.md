@@ -144,10 +144,27 @@ Tailscale split-DNS routes to that network.
 * Tailscale starts and produces a login URL; its packet path is covered by a
   Go test against Tailscale's in-process test control server, but no real
   tailnet has been tried on the device yet.
-* Not tried yet: two profiles connected at once with clashing addresses,
-  which is the point of the whole thing.
+
+Linux front end, rootless namespace (`scripts/netns.sh`):
+
+* Two NetBird profiles connected at once, signed in as two different users.
+  Qualified: the same peer answers on two different addresses
+  (`ryzen-server.work.netbird6` and `ryzen-server.home.netbird6`), one
+  profile reaches the other through the mesh, TCP works, public DNS keeps
+  working.
+* Both On: the conflicts show in the TUI, and pings work from either
+  profile's source address (source NAT).
+
+Caveat: both test users belong to the same NetBird organisation (NetBird
+Cloud groups sign-ups by email domain), so their networks are the same
+network. That still exercises every clashing-address path, because each
+profile sees the same peers at the same addresses, but a test with two
+unrelated organisations is still to do.
 
 ## Open work
+
+* Two profiles at once on Android (done on Linux; the emulator tooling was
+  down when this was written).
 
 * Interactive login for both networks end to end on a device.
 * Subnet routes / exit nodes per profile.
