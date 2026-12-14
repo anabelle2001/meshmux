@@ -8,6 +8,7 @@ use crate::dns::{self, Answer};
 use crate::packet::{self, PROTO_UDP};
 use crate::profile::{valid_label, Kind, Mode, NetworkState, ProfileConfig};
 use crate::siit;
+use crate::snat::SourceNat;
 
 /// TTL of answers the resolver makes up itself.
 const DNS_TTL: u32 = 30;
@@ -59,13 +60,9 @@ pub enum ConflictReason {
     /// Both route an overlapping network. Peers are still matched by exact
     /// address first, so this only matters for addresses neither knows.
     Prefix { winner: Prefix, loser: Prefix },
-    /// Peers in both networks use the same address. Only the winner's is
+    /// Peers in both networks use the same addresses. Only the winner's are
     /// reachable.
-    PeerAddress { addr: IpAddr },
-    /// Both have IPv4 addresses on the device. The OS picks one source
-    /// address for all of them, so the loser's connections may use the wrong
-    /// one and be dropped by its peers. Use Qualified mode for one of them.
-    SourceAddress,
+    PeerAddresses { addrs: Vec<IpAddr> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,11 +95,12 @@ pub struct Engine {
     /// by looking for a route to `2000::`. Qualified mode only hands out AAAA
     /// records, so without this it breaks on IPv4-only networks.
     pub aaaa_hint_route: bool,
+    snat: SourceNat,
 }
 
 impl Engine {
     pub fn new(plan: AddressPlan, mtu: u16) -> Self {
-        Self { plan, mtu, profiles: Vec::new(), aaaa_hint_route: true }
+        Self { plan, mtu, profiles: Vec::new(), aaaa_hint_route: true, snat: SourceNat::default() }
     }
 
     pub fn plan(&self) -> &AddressPlan {
@@ -130,6 +128,11 @@ impl Engine {
             }
             if !labels.insert((c.kind, c.label.as_str())) {
                 return Err(ConfigError::DuplicateLabel(c.label.clone()));
+            }
+        }
+        for p in &self.profiles {
+            if !configs.iter().any(|c| c.id == p.config.id && c.mode == Mode::On) {
+                self.snat.forget(&p.config.id);
             }
         }
         let mut old: Vec<Profile> = std::mem::take(&mut self.profiles);
@@ -191,7 +194,7 @@ impl Engine {
         let p = self.profiles.iter().find(|p| p.config.id == id)?;
         match p.config.mode {
             Mode::Off => None,
-            Mode::On => Some(Action::ToTun(pkt.to_vec())),
+            Mode::On => Some(Action::ToTun(self.snat.inbound(id, pkt).unwrap_or_else(|| pkt.to_vec()))),
             Mode::Qualified => {
                 let info = packet::parse(pkt)?;
                 let (IpAddr::V4(src), IpAddr::V4(dst)) = (info.src, info.dst) else {
@@ -289,8 +292,14 @@ impl Engine {
         }
     }
 
+    /// Sends a packet to an On profile, fixing its source address if the OS
+    /// picked another profile's (see [`snat`](crate::snat)).
     fn forward(&self, p: &Profile, pkt: &[u8]) -> Action {
-        Action::ToNetwork { profile: p.config.id.clone(), packet: pkt.to_vec() }
+        let own = if pkt[0] >> 4 == 4 { p.net.self_v4.map(IpAddr::V4) } else { p.net.self_v6.map(IpAddr::V6) };
+        let packet = own
+            .and_then(|own| self.snat.outbound(&p.config.id, pkt, own))
+            .unwrap_or_else(|| pkt.to_vec());
+        Action::ToNetwork { profile: p.config.id.clone(), packet }
     }
 
     /// Which On profile an address belongs to: an exact peer match first, then
@@ -360,16 +369,17 @@ impl Engine {
                         push(ConflictReason::Prefix { winner: *pa, loser: *pb });
                     }
                 }
-                let mut seen = HashSet::new();
+                let mut addrs = Vec::new();
                 for peer in &b.net.peers {
                     for addr in peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)) {
-                        if a.net.peers.iter().any(|pa| pa.has_addr(addr)) && seen.insert(addr) {
-                            push(ConflictReason::PeerAddress { addr });
+                        if a.net.peers.iter().any(|pa| pa.has_addr(addr)) && !addrs.contains(&addr) {
+                            addrs.push(addr);
                         }
                     }
                 }
-                if a.net.self_v4.is_some() && b.net.self_v4.is_some() {
-                    push(ConflictReason::SourceAddress);
+                if !addrs.is_empty() {
+                    addrs.sort();
+                    push(ConflictReason::PeerAddresses { addrs });
                 }
             }
         }
@@ -531,8 +541,7 @@ mod tests {
         let c = e.conflicts();
         assert!(c.iter().all(|c| c.winner == "a" && c.loser == "b"));
         assert!(c.iter().any(|c| matches!(c.reason, ConflictReason::Prefix { .. })));
-        assert!(c.iter().any(|c| c.reason == ConflictReason::PeerAddress { addr: "100.108.0.2".parse().unwrap() }));
-        assert!(c.iter().any(|c| c.reason == ConflictReason::SourceAddress));
+        assert!(c.iter().any(|c| c.reason == ConflictReason::PeerAddresses { addrs: vec!["100.108.0.2".parse().unwrap()] }));
         assert!(engine([Mode::Qualified, Mode::Qualified, Mode::On]).conflicts().is_empty());
     }
 

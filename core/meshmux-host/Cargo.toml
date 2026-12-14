@@ -1,0 +1,12 @@
+[package]
+name = "meshmux-host"
+description = "Platform-neutral app logic for meshmux: profile list, backend lifecycles, status and change events"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+meshmux = { path = "../meshmux", features = ["serde"] }
+meshmux-go = { path = "../meshmux-go" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

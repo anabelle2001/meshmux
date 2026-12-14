@@ -70,7 +70,7 @@ new one is attached it stops reading the old one and closes it.
 { "profiles": [ { "id": "a1", "state": "connected", "address": "fd12:3456:789a:1::646c:7dd7",
                   "login_url": null, "error": null, "peers": 4,
                   "peer_names": [ "laptop.work.netbird6", "..." ] } ],
-  "conflicts": [ { "winner": "b2", "loser": "c3", "reason": { "kind": "peer_address", "addr": "100.64.0.5" } } ] }
+  "conflicts": [ { "winner": "b2", "loser": "c3", "reason": { "kind": "peer_addresses", "addrs": [ "100.64.0.5" ] } } ] }
 ```
 
 `state` is `off`, `starting`, `needs_login`, `connected`, `stopped` or `error`.

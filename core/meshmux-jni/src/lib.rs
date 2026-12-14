@@ -4,13 +4,11 @@
 //! delivered to the Java listener from one dedicated thread, so Go and TUN
 //! threads never call into the JVM.
 
-pub mod controller;
-
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use controller::{go_factory, Config, Controller, ProfileSpec};
+use meshmux_host::{go_factory, Config, Controller, ProfileSpec};
 use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;

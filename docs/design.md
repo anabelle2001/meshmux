@@ -65,14 +65,14 @@ answered from its peer list, first profile first.
 Overlaps are reported to the UI as `Conflict`s:
 
 * `prefix`: two networks overlap. Usually harmless thanks to rule 1.
-* `peer_address`: both networks have a peer at the same address. Only the
+* `peer_addresses`: both networks have peers at the same addresses. Only the
   first profile's is reachable.
-* `source_address`: both profiles put an IPv4 address on the interface.
-  Android picks one source address for all IPv4 routes in the tunnel, so
-  connections to the second network may leave with the first network's
-  address and be dropped by its peers. **Only one profile should be On per
-  address family in practice**; the fix (source NAT with a small connection
-  table) is future work.
+
+Several On profiles can each put an IPv4 address on the interface. The OS
+picks one source address for everything it sends into the tunnel, so a
+packet for profile B may leave with profile A's address, which B's peers
+would drop. The core rewrites the source to B's own address and keeps a
+small flow table (`snat.rs`) so replies are rewritten back.
 
 ### Qualified
 
@@ -150,7 +150,6 @@ Tailscale split-DNS routes to that network.
 ## Open work
 
 * Interactive login for both networks end to end on a device.
-* Source NAT so several On profiles with IPv4 can coexist.
 * Subnet routes / exit nodes per profile.
 * Per-profile DNS forwarding (NetBird nameserver groups, Tailscale split DNS).
 * ICMP error translation (for path-MTU discovery and traceroute).

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["meshmux", "meshmux-go", "meshmux-jni"]
+members = ["meshmux", "meshmux-go", "meshmux-host", "meshmux-jni", "meshmux-linux"]
 
 [workspace.package]
 edition = "2021"

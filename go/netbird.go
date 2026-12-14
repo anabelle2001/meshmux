@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/netbirdio/netbird/client/system"
 	"net/netip"
 	"net/url"
 	"os"
@@ -185,6 +186,9 @@ func (b *nbBackend) loginInteractive(ctx context.Context, client *embed.Client) 
 	if err != nil {
 		return err
 	}
+	// Registration happens here, not in embed's Start, so the device name has
+	// to be passed the same way embed does; otherwise the OS hostname is used.
+	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, b.inst.cfg.Hostname)
 	auth := nbandroid.NewAuthWithConfig(ctx, &cfg, b.cfgPath())
 	res := make(chan error, 1)
 	// isAndroidTV=true forces the device code flow: PKCE would need a

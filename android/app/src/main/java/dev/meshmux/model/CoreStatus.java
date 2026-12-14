@@ -97,13 +97,26 @@ public final class CoreStatus {
                         String k = it.next();
                         if (k.equals("kind")) continue;
                         if (detail.length() > 0) detail.append(", ");
-                        detail.append(k).append(' ').append(r.opt(k));
+                        detail.append(k).append(' ').append(summarize(r.opt(k)));
                     }
                 }
                 conflicts.add(new Conflict(optStr(c, "winner"), optStr(c, "loser"), kind, detail.toString()));
             }
         }
         return new CoreStatus(Collections.unmodifiableMap(map), Collections.unmodifiableList(conflicts));
+    }
+
+    /** Lists show at most three items, e.g. "100.64.0.5, 100.64.0.6, 100.64.0.7 and 9 more". */
+    static String summarize(Object value) {
+        if (!(value instanceof JSONArray)) return String.valueOf(value);
+        JSONArray a = (JSONArray) value;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(3, a.length()); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(a.opt(i));
+        }
+        if (a.length() > 3) sb.append(" and ").append(a.length() - 3).append(" more");
+        return sb.toString();
     }
 
     /** Like optString, but JSON null and missing both give Java null. */

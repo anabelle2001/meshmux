@@ -32,6 +32,7 @@ pub mod profile;
 #[cfg(feature = "runtime")]
 pub mod runtime;
 pub mod siit;
+pub mod snat;
 
 pub use addr::{AddressPlan, Prefix};
 pub use engine::{Action, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, VpnConfig};

@@ -1,6 +1,6 @@
-//! Everything the app needs except the JNI glue: profile bookkeeping, backend
-//! lifecycles, status, and change notifications. Kept JNI-free so it can be
-//! tested on the host.
+//! App logic shared by every front end (Android via JNI, the Linux TUI):
+//! profile bookkeeping, backend lifecycles, status, and change
+//! notifications. Platform-free so it can be tested anywhere.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -47,6 +47,8 @@ struct ProfileStatus {
     /// How to reach each peer from this device: `<peer>.<label>.<suffix>` in
     /// Qualified mode, the network's own name otherwise.
     peer_names: Vec<String>,
+    /// DNS zone of the network's own names, e.g. `netbird.cloud`.
+    domain: Option<String>,
 }
 
 /// Starts the backends a profile needs. Tests replace it.
@@ -286,6 +288,7 @@ impl Controller {
                 st.id = p.id.clone();
                 st.address = e.display_address(&p.id);
                 st.peers = e.network(&p.id).map_or(0, |n| n.peers.len());
+                st.domain = e.network(&p.id).and_then(|n| n.domain.clone());
                 st.peer_names = e.network(&p.id).map_or_else(Vec::new, |n| {
                     n.peers
                         .iter()

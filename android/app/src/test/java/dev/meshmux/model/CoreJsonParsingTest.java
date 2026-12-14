@@ -15,7 +15,7 @@ public class CoreJsonParsingTest {
         CoreStatus s = CoreStatus.parse("{ \"profiles\": [ { \"id\": \"a1\", \"state\": \"connected\", "
                 + "\"address\": \"fd12:3456:789a:1::646c:7dd7\", \"login_url\": null, \"error\": null, \"peers\": 4 } ],"
                 + " \"conflicts\": [ { \"winner\": \"b2\", \"loser\": \"c3\", "
-                + "\"reason\": { \"kind\": \"peer_address\", \"addr\": \"100.64.0.5\" } } ] }");
+                + "\"reason\": { \"kind\": \"peer_addresses\", \"addrs\": [\"100.64.0.5\"] } } ] }");
         CoreStatus.ProfileStatus p = s.get("a1");
         assertEquals("connected", p.state);
         assertEquals("fd12:3456:789a:1::646c:7dd7", p.address);
@@ -25,8 +25,8 @@ public class CoreJsonParsingTest {
         CoreStatus.Conflict c = s.conflicts.get(0);
         assertEquals("b2", c.winner);
         assertEquals("c3", c.loser);
-        assertEquals("peer_address", c.reasonKind);
-        assertEquals("addr 100.64.0.5", c.reasonDetail);
+        assertEquals("peer_addresses", c.reasonKind);
+        assertEquals("addrs 100.64.0.5", c.reasonDetail);
     }
 
     @Test

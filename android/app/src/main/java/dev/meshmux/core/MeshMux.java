@@ -59,7 +59,7 @@ public final class MeshMux {
 
     /**
      * Snapshot for the UI: {"profiles":[{"id","state","address","login_url","error","peers":N}],
-     * "conflicts":[{"winner","loser","reason":{"kind":"prefix"|"peer_address"|"source_address",...}}]}
+     * "conflicts":[{"winner","loser","reason":{"kind":"prefix"|"peer_addresses",...}}]}
      */
     public static native String status(long handle);
 
