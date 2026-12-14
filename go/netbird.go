@@ -1,0 +1,352 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sirupsen/logrus"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+	"google.golang.org/grpc/codes"
+	gstatus "google.golang.org/grpc/status"
+
+	nbandroid "github.com/netbirdio/netbird/client/android"
+	"github.com/netbirdio/netbird/client/embed"
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
+	mgm "github.com/netbirdio/netbird/shared/management/client"
+)
+
+const (
+	nbConfigFile  = "netbird.json"         // profilemanager config: keys, management URL
+	nbAccountFile = "netbird.account.json" // login hint written by the SSO flow
+)
+
+func initNetBirdProcess() {
+	// logrus is process-global: one level and output for all NetBird
+	// instances. embed.New only touches them when asked, which we don't.
+	if debug {
+		logrus.SetLevel(logrus.DebugLevel)
+	} else {
+		logrus.SetLevel(logrus.WarnLevel)
+	}
+}
+
+// nbBackend runs one embed.Client on the instance's in-memory TUN. A new
+// Client is made for every start.
+type nbBackend struct {
+	inst *instance
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func newNetBird(inst *instance) *nbBackend { return &nbBackend{inst: inst} }
+
+func (b *nbBackend) cfgPath() string { return filepath.Join(b.inst.cfg.StateDir, nbConfigFile) }
+
+func (b *nbBackend) start() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.done != nil {
+		select {
+		case <-b.done: // the previous run failed by itself
+			b.cancel()
+		default:
+			return nil // running
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.done = make(chan struct{})
+	b.inst.setState("starting")
+	go b.run(ctx, b.done)
+	return nil
+}
+
+func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	i := b.inst
+	fail := func(err error) {
+		if ctx.Err() == nil {
+			i.setError(err)
+		}
+	}
+
+	mtu := uint16(i.cfg.MTU)
+	port := 0 // random: several instances share the host's UDP ports
+	name := i.ifName()
+	opts := embed.Options{
+		DeviceName:    i.cfg.Hostname,
+		ManagementURL: i.cfg.ManagementURL,
+		ConfigPath:    b.cfgPath(),
+		// No StatePath: in netstack mode that keeps state in memory, and
+		// embed would otherwise set the process-wide NB_DNS_STATE_FILE.
+		MTU:           &mtu,
+		WireguardPort: &port,
+		InterfaceName: name,
+		TUN: func() (wgbackend.TUN, error) {
+			return i.pipe.OpenNetBird(name), nil
+		},
+	}
+	interactive := i.cfg.SetupKey == ""
+	if interactive {
+		// embed.New insists on a credential. Use the profile's own key,
+		// creating the profile first if needed, and run the SSO flow below
+		// if management doesn't know the key yet.
+		key, err := ensureNetBirdIdentity(b.cfgPath(), i.cfg.ManagementURL)
+		if err != nil {
+			fail(fmt.Errorf("netbird identity: %w", err))
+			return
+		}
+		opts.PrivateKey = key
+	} else {
+		opts.SetupKey = i.cfg.SetupKey
+	}
+
+	client, err := embed.New(opts)
+	if err != nil {
+		fail(fmt.Errorf("netbird: %w", err))
+		return
+	}
+
+	if interactive {
+		if err := b.loginInteractive(ctx, client); err != nil {
+			fail(fmt.Errorf("netbird login: %w", err))
+			return
+		}
+		i.setState("starting")
+	}
+
+	if err := client.Start(ctx); err != nil {
+		fail(fmt.Errorf("netbird start: %w", err))
+		return
+	}
+	i.setState("connected")
+	b.statusLoop(ctx, client)
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := client.Stop(stopCtx); err != nil && !errors.Is(err, embed.ErrClientNotStarted) {
+		i.logf("stop: %v", err)
+	}
+}
+
+// ensureNetBirdIdentity returns the WireGuard private key stored in the
+// profile at cfgPath, creating the profile (and key) when there is none.
+func ensureNetBirdIdentity(cfgPath, mgmURL string) (string, error) {
+	if key, err := readNetBirdKey(cfgPath); err == nil && key != "" {
+		return key, nil
+	}
+	// NewAuth loads or creates the config file without network access.
+	if _, err := nbandroid.NewAuth(cfgPath, mgmURL, nil); err != nil {
+		return "", err
+	}
+	key, err := readNetBirdKey(cfgPath)
+	if err == nil && key == "" {
+		err = errors.New("config has no private key")
+	}
+	return key, err
+}
+
+type nbStoredConfig struct {
+	PrivateKey    string
+	ManagementURL *url.URL
+}
+
+func readNetBirdConfig(cfgPath string) (nbStoredConfig, error) {
+	var c nbStoredConfig
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return c, err
+	}
+	err = json.Unmarshal(raw, &c)
+	return c, err
+}
+
+func readNetBirdKey(cfgPath string) (string, error) {
+	c, err := readNetBirdConfig(cfgPath)
+	return c.PrivateKey, err
+}
+
+// loginInteractive registers the peer through the management server's
+// device authorization (RFC 8628) flow when it isn't registered yet: the
+// user opens the verification URL in any browser and confirms the code.
+func (b *nbBackend) loginInteractive(ctx context.Context, client *embed.Client) error {
+	cfg, err := client.GetConfig()
+	if err != nil {
+		return err
+	}
+	auth := nbandroid.NewAuthWithConfig(ctx, &cfg, b.cfgPath())
+	res := make(chan error, 1)
+	// isAndroidTV=true forces the device code flow: PKCE would need a
+	// browser redirect back to a localhost listener in this process.
+	auth.Login(nbLoginResult(res), nbURLOpener{ctx, b.inst}, true)
+	select {
+	case err := <-res:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type nbLoginResult chan error
+
+func (r nbLoginResult) OnSuccess()        { r <- nil }
+func (r nbLoginResult) OnError(err error) { r <- err }
+
+type nbURLOpener struct {
+	ctx  context.Context // the run's: once stopped, no more events
+	inst *instance
+}
+
+func (o nbURLOpener) Open(verificationURL, userCode string) {
+	// verification_uri_complete already carries the user code; with only
+	// the plain URI the user has to type userCode, so log it.
+	if verificationURL == "" || o.ctx.Err() != nil {
+		return
+	}
+	if userCode != "" && !strings.Contains(verificationURL, userCode) {
+		o.inst.logf("login code: %s", userCode)
+	}
+	o.inst.loginURL(verificationURL)
+}
+
+func (o nbURLOpener) OnLoginSuccess() {}
+
+func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		if st, err := client.Status(); err == nil {
+			peers := make([]nbPeer, 0, len(st.Peers))
+			for _, ps := range st.Peers {
+				p := nbPeer{FQDN: ps.FQDN, IP: ps.IP, IPv6: ps.IPv6}
+				for r := range ps.GetRoutes() {
+					p.Routes = append(p.Routes, r)
+				}
+				peers = append(peers, p)
+			}
+			self := st.LocalPeerState
+			b.inst.network(nbNetwork(self.IP, self.IPv6, self.FQDN, peers))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// nbPeer is the part of NetBird's peer.State (an internal type) we use.
+type nbPeer struct {
+	FQDN, IP, IPv6 string
+	Routes         []string
+}
+
+// nbNetwork builds the network event from NetBird's status. Our own address
+// carries the account network's length ("100.92.1.2/16"), which gives the
+// prefix; client routes the peers serve are added too.
+func nbNetwork(selfV4, selfV6, selfFQDN string, peers []nbPeer) *network {
+	n := &network{
+		SelfV4: addrString(selfV4),
+		SelfV6: addrString(selfV6),
+		Domain: strp(domainOf(selfFQDN)),
+	}
+	if _, p, ok := addrOf(selfV4); ok && p.IsValid() {
+		n.Prefixes = append(n.Prefixes, p.String())
+	} else {
+		n.Prefixes = append(n.Prefixes, "100.64.0.0/10")
+	}
+	if _, p, ok := addrOf(selfV6); ok && p.IsValid() {
+		n.Prefixes = append(n.Prefixes, p.String())
+	}
+	for _, ps := range peers {
+		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6)})
+		for _, r := range ps.Routes {
+			p, err := netip.ParsePrefix(r)
+			// Domain routes aren't prefixes. Default routes (exit nodes)
+			// are left out: taking all traffic is the host's decision.
+			if err != nil || p.Bits() == 0 {
+				continue
+			}
+			n.Prefixes = append(n.Prefixes, p.Masked().String())
+		}
+	}
+	return n
+}
+
+func (b *nbBackend) halt() bool {
+	b.mu.Lock()
+	cancel, done := b.cancel, b.done
+	b.cancel, b.done = nil, nil
+	b.mu.Unlock()
+	if done == nil {
+		return false
+	}
+	cancel()
+	<-done
+	return true
+}
+
+func (b *nbBackend) stop() error {
+	if b.halt() {
+		b.inst.setState("stopped")
+	}
+	return nil
+}
+
+// logout deregisters the peer from the management server, then deletes the
+// profile so the next start needs a new login.
+func (b *nbBackend) logout() error {
+	b.halt()
+	b.inst.setState("stopped")
+	cfgPath := b.cfgPath()
+	stored, err := readNetBirdConfig(cfgPath)
+	if err == nil && stored.PrivateKey != "" {
+		if err := nbDeregister(stored, b.inst.cfg.ManagementURL); err != nil {
+			b.inst.logf("logout from management failed, forgetting the peer locally only: %v", err)
+		}
+	}
+	for _, f := range []string{cfgPath, filepath.Join(b.inst.cfg.StateDir, nbAccountFile)} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", f, err)
+		}
+	}
+	return nil
+}
+
+func nbDeregister(stored nbStoredConfig, fallbackURL string) error {
+	key, err := wgtypes.ParseKey(stored.PrivateKey)
+	if err != nil {
+		return err
+	}
+	u := stored.ManagementURL
+	if u == nil || u.Host == "" {
+		if u, err = url.Parse(fallbackURL); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := mgm.NewClient(ctx, u.Host, key, u.Scheme == "https")
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.Logout(); err != nil {
+		if s, ok := gstatus.FromError(err); ok && s.Code() == codes.NotFound {
+			return nil // already gone
+		}
+		return err
+	}
+	return nil
+}

@@ -1,0 +1,405 @@
+//! Everything the app needs except the JNI glue: profile bookkeeping, backend
+//! lifecycles, status, and change notifications. Kept JNI-free so it can be
+//! tested on the host.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+
+use meshmux::runtime::{Backend, Runtime};
+use meshmux::{AddressPlan, Conflict, Engine, Kind, Mode, ProfileConfig, VpnConfig};
+use meshmux_go::{EventSink, GoBackend};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+pub struct Config {
+    pub ula_prefix: String,
+    #[serde(default = "default_mtu")]
+    pub mtu: u16,
+    pub state_dir: PathBuf,
+}
+
+fn default_mtu() -> u16 {
+    1280
+}
+
+#[derive(Deserialize, Clone)]
+pub struct ProfileSpec {
+    pub id: String,
+    pub kind: Kind,
+    pub label: String,
+    pub mode: Mode,
+    pub slot: u16,
+    #[serde(default)]
+    pub backend: Value,
+}
+
+#[derive(Serialize, Clone, Default)]
+struct ProfileStatus {
+    id: String,
+    state: String,
+    address: Option<IpAddr>,
+    login_url: Option<String>,
+    error: Option<String>,
+    peers: usize,
+    /// How to reach each peer from this device: `<peer>.<label>.<suffix>` in
+    /// Qualified mode, the network's own name otherwise.
+    peer_names: Vec<String>,
+}
+
+/// Starts the backends a profile needs. Tests replace it.
+pub type BackendFactory =
+    dyn Fn(&Arc<Runtime>, &str, &Value, Arc<dyn EventSink>) -> Result<Arc<dyn StartableBackend>, String> + Send + Sync;
+
+pub trait StartableBackend: Backend {
+    fn start(&self) -> Result<(), String>;
+    fn logout(&self) -> Result<(), String>;
+}
+
+impl StartableBackend for GoBackend {
+    fn start(&self) -> Result<(), String> {
+        GoBackend::start(self)
+    }
+    fn logout(&self) -> Result<(), String> {
+        GoBackend::logout(self)
+    }
+}
+
+pub fn go_factory() -> Box<BackendFactory> {
+    Box::new(|rt, id, cfg, sink| GoBackend::create(rt, id, cfg, sink).map(|b| b as Arc<dyn StartableBackend>))
+}
+
+struct Running {
+    backend: Arc<dyn StartableBackend>,
+    config: Value,
+}
+
+pub struct Controller {
+    pub runtime: Arc<Runtime>,
+    state_dir: PathBuf,
+    factory: Box<BackendFactory>,
+    notify: Box<dyn Fn(Value) + Send + Sync>,
+    running: Mutex<HashMap<String, Running>>,
+    status: Mutex<HashMap<String, ProfileStatus>>,
+    last_vpn: Mutex<VpnConfig>,
+    last_conflicts: Mutex<Vec<Conflict>>,
+    me: Weak<Controller>,
+}
+
+/// Forwards backend events to the controller without keeping it alive.
+struct Sink(Weak<Controller>);
+
+impl EventSink for Sink {
+    fn backend_event(&self, profile: &str, event: &Value) {
+        if let Some(c) = self.0.upgrade() {
+            c.on_backend_event(profile, event);
+        }
+    }
+    fn network_changed(&self, _profile: &str) {
+        if let Some(c) = self.0.upgrade() {
+            c.check_changes();
+        }
+    }
+}
+
+impl Controller {
+    pub fn new(
+        config: Config,
+        factory: Box<BackendFactory>,
+        notify: Box<dyn Fn(Value) + Send + Sync>,
+    ) -> Result<Arc<Self>, String> {
+        let prefix = config.ula_prefix.parse().map_err(|_| format!("bad ula_prefix {:?}", config.ula_prefix))?;
+        let plan = AddressPlan::new(prefix)?;
+        let engine = Engine::new(plan, config.mtu);
+        let initial_vpn = engine.vpn_config();
+        Ok(Arc::new_cyclic(|me| Self {
+            runtime: Runtime::new(engine),
+            state_dir: config.state_dir,
+            factory,
+            notify,
+            running: Mutex::default(),
+            status: Mutex::default(),
+            last_vpn: Mutex::new(initial_vpn),
+            last_conflicts: Mutex::default(),
+            me: me.clone(),
+        }))
+    }
+
+    /// Applies a new profile list and starts/stops backends to match.
+    pub fn set_profiles(&self, specs: Vec<ProfileSpec>) -> Result<(), String> {
+        let configs = specs
+            .iter()
+            .map(|s| ProfileConfig { id: s.id.clone(), kind: s.kind, label: s.label.clone(), mode: s.mode, slot: s.slot })
+            .collect();
+        self.runtime.engine_mut().set_profiles(configs).map_err(|e| format!("{e:?}"))?;
+
+        let mut stopped = Vec::new();
+        let mut to_start = Vec::new();
+        {
+            let mut running = self.running.lock().unwrap();
+            let mut status = self.status.lock().unwrap();
+            running.retain(|id, r| {
+                let keep = specs.iter().any(|s| &s.id == id && s.mode != Mode::Off && self.backend_config(s) == r.config);
+                if !keep {
+                    stopped.push(id.clone());
+                }
+                keep
+            });
+            status.retain(|id, _| specs.iter().any(|s| &s.id == id));
+            for s in &specs {
+                let st = status.entry(s.id.clone()).or_insert_with(|| ProfileStatus { id: s.id.clone(), ..Default::default() });
+                if s.mode == Mode::Off {
+                    *st = ProfileStatus { id: s.id.clone(), state: "off".into(), ..Default::default() };
+                } else if !running.contains_key(&s.id) {
+                    to_start.push(s.clone());
+                }
+            }
+        }
+        for id in stopped {
+            self.runtime.remove_backend(&id);
+        }
+        for s in to_start {
+            self.start_backend(&s);
+        }
+        self.check_changes();
+        Ok(())
+    }
+
+    fn backend_config(&self, s: &ProfileSpec) -> Value {
+        let mut cfg = match &s.backend {
+            Value::Object(m) => Value::Object(m.clone()),
+            _ => json!({}),
+        };
+        cfg["kind"] = json!(match s.kind {
+            Kind::NetBird => "netbird",
+            Kind::Tailscale => "tailscale",
+        });
+        cfg["state_dir"] = json!(self.state_dir.join(&s.id));
+        cfg
+    }
+
+    fn start_backend(&self, s: &ProfileSpec) {
+        let cfg = self.backend_config(s);
+        let result = std::fs::create_dir_all(self.state_dir.join(&s.id))
+            .map_err(|e| format!("creating state dir: {e}"))
+            .and_then(|_| (self.factory)(&self.runtime, &s.id, &cfg, Arc::new(Sink(self.me.clone()))));
+        match result {
+            Ok(backend) => {
+                self.runtime.set_backend(&s.id, backend.clone());
+                self.running.lock().unwrap().insert(s.id.clone(), Running { backend: backend.clone(), config: cfg });
+                self.set_state(&s.id, "starting", None);
+                if let Err(e) = backend.start() {
+                    self.set_state(&s.id, "error", Some(e));
+                }
+            }
+            Err(e) => self.set_state(&s.id, "error", Some(e)),
+        }
+    }
+
+    fn set_state(&self, id: &str, state: &str, error: Option<String>) {
+        if let Some(st) = self.status.lock().unwrap().get_mut(id) {
+            st.state = state.into();
+            st.error = error.clone();
+            if state == "connected" {
+                st.login_url = None;
+            }
+        }
+        let mut event = json!({ "type": "state", "state": state });
+        if let Some(e) = error {
+            event["error"] = json!(e);
+        }
+        (self.notify)(json!({ "type": "profile", "id": id, "event": event }));
+    }
+
+    fn on_backend_event(&self, profile: &str, event: &Value) {
+        {
+            let mut status = self.status.lock().unwrap();
+            let Some(st) = status.get_mut(profile) else { return };
+            match event["type"].as_str() {
+                Some("state") => {
+                    st.state = event["state"].as_str().unwrap_or("error").into();
+                    st.error = event["error"].as_str().map(Into::into);
+                    if st.state == "connected" {
+                        st.login_url = None;
+                    }
+                }
+                Some("login_url") => st.login_url = event["url"].as_str().map(Into::into),
+                _ => {}
+            }
+        }
+        (self.notify)(json!({ "type": "profile", "id": profile, "event": event }));
+    }
+
+    /// Emits `vpn_config_changed` / `conflicts_changed` if they changed.
+    pub fn check_changes(&self) {
+        let (vpn, conflicts) = {
+            let e = self.runtime.engine();
+            (e.vpn_config(), e.conflicts())
+        };
+        let vpn_changed = {
+            let mut last = self.last_vpn.lock().unwrap();
+            std::mem::replace(&mut *last, vpn.clone()) != vpn
+        };
+        let conflicts_changed = {
+            let mut last = self.last_conflicts.lock().unwrap();
+            std::mem::replace(&mut *last, conflicts.clone()) != conflicts
+        };
+        if vpn_changed {
+            (self.notify)(json!({ "type": "vpn_config_changed" }));
+        }
+        if conflicts_changed {
+            (self.notify)(json!({ "type": "conflicts_changed" }));
+        }
+    }
+
+    pub fn vpn_config(&self) -> VpnConfig {
+        self.runtime.engine().vpn_config()
+    }
+
+    pub fn set_upstream_dns(&self, servers: &[String]) {
+        let parsed = servers
+            .iter()
+            .filter_map(|s| {
+                s.parse::<SocketAddr>().ok().or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
+            })
+            .collect();
+        self.runtime.set_upstream_dns(parsed);
+    }
+
+    pub fn logout(&self, id: &str) -> Result<(), String> {
+        let backend = self.running.lock().unwrap().get(id).map(|r| r.backend.clone());
+        match backend {
+            Some(b) => b.logout(),
+            None => Ok(()),
+        }
+    }
+
+    pub fn status(&self) -> Value {
+        let e = self.runtime.engine();
+        let status = self.status.lock().unwrap();
+        let profiles: Vec<ProfileStatus> = e
+            .profiles()
+            .map(|p| {
+                let mut st = status.get(&p.id).cloned().unwrap_or_default();
+                st.id = p.id.clone();
+                st.address = e.display_address(&p.id);
+                st.peers = e.network(&p.id).map_or(0, |n| n.peers.len());
+                st.peer_names = e.network(&p.id).map_or_else(Vec::new, |n| {
+                    n.peers
+                        .iter()
+                        .map(|peer| match p.mode {
+                            Mode::Qualified => {
+                                format!("{}.{}.{}", n.short_name(peer), p.label, p.kind.qualified_suffix())
+                            }
+                            _ => peer.name.trim_end_matches('.').to_owned(),
+                        })
+                        .collect()
+                });
+                st
+            })
+            .collect();
+        json!({ "profiles": profiles, "conflicts": e.conflicts() })
+    }
+
+    /// Stops all backends and the TUN.
+    pub fn shutdown(&self) {
+        let ids: Vec<String> = self.running.lock().unwrap().drain().map(|(id, _)| id).collect();
+        for id in ids {
+            self.runtime.remove_backend(&id);
+        }
+        self.runtime.detach_tun();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Fake {
+        started: AtomicUsize,
+    }
+    impl Backend for Fake {
+        fn send(&self, _: &[u8]) {}
+    }
+    impl StartableBackend for Fake {
+        fn start(&self) -> Result<(), String> {
+            self.started.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn logout(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn controller() -> (Arc<Controller>, Arc<Mutex<Vec<Value>>>, Arc<AtomicUsize>, Arc<Mutex<Vec<Arc<dyn EventSink>>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let created = Arc::new(AtomicUsize::new(0));
+        let sinks = Arc::new(Mutex::new(Vec::new()));
+        let (ev, cr, sk) = (events.clone(), created.clone(), sinks.clone());
+        let factory: Box<BackendFactory> = Box::new(move |_, _, _, sink| {
+            cr.fetch_add(1, Ordering::Relaxed);
+            sk.lock().unwrap().push(sink);
+            Ok(Arc::new(Fake { started: AtomicUsize::new(0) }) as Arc<dyn StartableBackend>)
+        });
+        let dir = std::env::temp_dir().join(format!("meshmux-test-{}", std::process::id()));
+        let c = Controller::new(
+            Config { ula_prefix: "fd00:1:2::".into(), mtu: 1280, state_dir: dir },
+            factory,
+            Box::new(move |v| ev.lock().unwrap().push(v)),
+        )
+        .unwrap();
+        (c, events, created, sinks)
+    }
+
+    fn spec(id: &str, mode: Mode, slot: u16, backend: Value) -> ProfileSpec {
+        ProfileSpec { id: id.into(), kind: Kind::NetBird, label: id.into(), mode, slot, backend }
+    }
+
+    #[test]
+    fn starts_restarts_and_stops_backends() {
+        let (c, _, created, _) = controller();
+        c.set_profiles(vec![spec("a", Mode::Qualified, 1, json!({})), spec("b", Mode::Off, 2, json!({}))]).unwrap();
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        // Switching modes keeps the backend; changing its config restarts it.
+        c.set_profiles(vec![spec("a", Mode::On, 1, json!({})), spec("b", Mode::Off, 2, json!({}))]).unwrap();
+        assert_eq!(created.load(Ordering::Relaxed), 1);
+        c.set_profiles(vec![spec("a", Mode::On, 1, json!({"setup_key": "x"}))]).unwrap();
+        assert_eq!(created.load(Ordering::Relaxed), 2);
+        c.set_profiles(vec![spec("a", Mode::Off, 1, json!({"setup_key": "x"}))]).unwrap();
+        assert!(c.running.lock().unwrap().is_empty());
+        assert_eq!(c.status()["profiles"][0]["state"], "off");
+    }
+
+    #[test]
+    fn network_updates_raise_vpn_config_changed() {
+        let (c, events, _, sinks) = controller();
+        c.set_profiles(vec![spec("a", Mode::Qualified, 1, json!({}))]).unwrap();
+        events.lock().unwrap().clear();
+        let net = serde_json::from_value(json!({ "self_v4": "100.108.0.1", "peers": [] })).unwrap();
+        c.runtime.engine_mut().update_network("a", net);
+        sinks.lock().unwrap()[0].network_changed("a");
+        assert!(events.lock().unwrap().iter().any(|e| e["type"] == "vpn_config_changed"));
+        assert_eq!(c.status()["profiles"][0]["address"], "fd00:1:2:1::646c:1");
+    }
+
+    #[test]
+    fn login_url_is_kept_until_connected() {
+        let (c, _, _, sinks) = controller();
+        c.set_profiles(vec![spec("a", Mode::On, 1, json!({}))]).unwrap();
+        let sink = sinks.lock().unwrap()[0].clone();
+        sink.backend_event("a", &json!({ "type": "login_url", "url": "https://login" }));
+        assert_eq!(c.status()["profiles"][0]["login_url"], "https://login");
+        sink.backend_event("a", &json!({ "type": "state", "state": "connected" }));
+        assert!(c.status()["profiles"][0]["login_url"].is_null());
+    }
+
+    #[test]
+    fn rejects_invalid_profiles() {
+        let (c, _, _, _) = controller();
+        assert!(c.set_profiles(vec![spec("a", Mode::On, 0, json!({}))]).is_err());
+    }
+}

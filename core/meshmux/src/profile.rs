@@ -1,0 +1,138 @@
+//! Profiles: one account on one overlay network, and how it's exposed.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use crate::addr::Prefix;
+
+/// Which overlay network a profile belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum Kind {
+    NetBird,
+    Tailscale,
+}
+
+impl Kind {
+    /// The top-level DNS label for Qualified-mode names, e.g.
+    /// `laptop.work.netbird6`.
+    pub fn qualified_suffix(self) -> &'static str {
+        match self {
+            Kind::NetBird => "netbird6",
+            Kind::Tailscale => "tailscale6",
+        }
+    }
+}
+
+/// How a profile is exposed to the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum Mode {
+    /// Not connected.
+    Off,
+    /// Peers are reachable only as `<host>.<label>.<suffix>`, which resolves
+    /// to an IPv6 address in the profile's own /64. Can't collide with
+    /// anything, so any number of profiles can be Qualified at once.
+    Qualified,
+    /// The network's own IPv4/IPv6 addresses and DNS names, unchanged. If two
+    /// On profiles claim the same address, the one listed first wins and the
+    /// overlap is reported as a [`Conflict`](crate::engine::Conflict).
+    On,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ProfileConfig {
+    /// Stable identifier chosen by the host app.
+    pub id: String,
+    pub kind: Kind,
+    /// DNS label used in Qualified names. Lower-case letters, digits and `-`.
+    pub label: String,
+    pub mode: Mode,
+    /// Which /64 of the address plan the profile uses, `1..=0xffff`. Keep it
+    /// stable so addresses don't change between runs.
+    pub slot: u16,
+}
+
+/// A device on the overlay network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Peer {
+    /// Fully-qualified name the network gives it, e.g. `laptop.netbird.cloud`
+    /// or `laptop.tail1234.ts.net`.
+    pub name: String,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub v4: Option<Ipv4Addr>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub v6: Option<Ipv6Addr>,
+}
+
+impl Peer {
+    pub fn has_addr(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(a) => self.v4 == Some(a),
+            IpAddr::V6(a) => self.v6 == Some(a),
+        }
+    }
+}
+
+/// What a connected backend reports about its network.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct NetworkState {
+    pub self_v4: Option<Ipv4Addr>,
+    pub self_v6: Option<Ipv6Addr>,
+    /// The DNS zone peer names live in, e.g. `netbird.cloud` or
+    /// `tail1234.ts.net`.
+    pub domain: Option<String>,
+    /// Networks routed to this backend in On mode, e.g. `100.64.0.0/10`.
+    pub prefixes: Vec<Prefix>,
+    pub peers: Vec<Peer>,
+}
+
+impl NetworkState {
+    /// A peer's name inside the zone: `laptop` for `laptop.netbird.cloud`.
+    pub fn short_name<'a>(&self, peer: &'a Peer) -> &'a str {
+        let name = peer.name.trim_end_matches('.');
+        if let Some(domain) = &self.domain {
+            if let Some(host) = name.strip_suffix(domain.as_str()).and_then(|h| h.strip_suffix('.')) {
+                return host;
+            }
+        }
+        name.split('.').next().unwrap_or(name)
+    }
+}
+
+/// Checks that a label is usable as one DNS label.
+pub fn valid_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_name_strips_zone() {
+        let net = NetworkState { domain: Some("tail1234.ts.net".into()), ..Default::default() };
+        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None };
+        assert_eq!(net.short_name(&peer), "laptop");
+        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None };
+        assert_eq!(net.short_name(&other), "nas");
+    }
+
+    #[test]
+    fn labels() {
+        assert!(valid_label("work-2"));
+        assert!(!valid_label("Work"));
+        assert!(!valid_label("-x"));
+        assert!(!valid_label("a.b"));
+        assert!(!valid_label(""));
+    }
+}

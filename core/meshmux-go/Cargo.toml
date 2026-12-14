@@ -1,0 +1,11 @@
+[package]
+name = "meshmux-go"
+description = "meshmux backends backed by the vendored Go clients (libmeshmux_go)"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+meshmux = { path = "../meshmux", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

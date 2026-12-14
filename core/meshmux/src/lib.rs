@@ -1,0 +1,38 @@
+//! meshmux: run several overlay networks through one tunnel.
+//!
+//! Phones (and many other hosts) allow only one VPN tunnel at a time. meshmux
+//! owns that tunnel and shares it between any number of overlay network
+//! clients ("backends"), one per account ("profile").
+//!
+//! Overlay networks tend to hand out addresses from the same range
+//! (`100.64.0.0/10`), so two accounts can give different peers the same
+//! address. Each profile is therefore set to one of three [`Mode`]s:
+//!
+//! * **Off**: not connected.
+//! * **On**: the network's own addresses and names, unchanged. Overlaps
+//!   between On profiles are resolved in list order and reported as
+//!   [`Conflict`]s.
+//! * **Qualified**: peers are reachable only through fully-qualified names
+//!   such as `laptop.work.netbird6`, which resolve (AAAA only) to IPv6
+//!   addresses in a /64 that belongs to that profile alone. Packets are
+//!   translated to and from the network's IPv4 addresses statelessly
+//!   ([`siit`]). Qualified profiles never collide.
+//!
+//! The crate is layered so it can be reused outside the Android app:
+//!
+//! * [`engine::Engine`] is a pure state machine (packets in, [`Action`]s out).
+//! * [`runtime::Runtime`] (feature `runtime`) drives an engine with threads, a
+//!   TUN file descriptor, and [`runtime::Backend`] trait objects.
+
+pub mod addr;
+pub mod dns;
+pub mod engine;
+pub mod packet;
+pub mod profile;
+#[cfg(feature = "runtime")]
+pub mod runtime;
+pub mod siit;
+
+pub use addr::{AddressPlan, Prefix};
+pub use engine::{Action, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, VpnConfig};
+pub use profile::{Kind, Mode, NetworkState, Peer, ProfileConfig};

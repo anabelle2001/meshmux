@@ -1,0 +1,246 @@
+From: meshmux <meshmux@localhost>
+Subject: [PATCH] embed: let the embedding process supply the WireGuard TUN
+
+embed.Client runs in netstack mode, where WireGuard is attached to a gVisor
+network stack. A process that wants the tunnel's raw IP packets (to route
+them itself, e.g. into its own VPN interface) has no way in.
+
+Add two options to embed.Options:
+
+  InterfaceName  overrides the interface name stored in the config, so that
+                 several clients in one process have distinct names.
+  TUN            a factory for the packet device WireGuard uses instead of
+                 the netstack. It is called for every interface the engine
+                 creates, since closing a WireGuard device closes its TUN.
+
+The factory is passed to client/iface/device through a small registry keyed
+by interface name (SetTUNOverride), which TunNetstackDevice.create consults.
+The netstack is still created so GetNet stays non-nil, but it is not
+attached to WireGuard; it is closed together with the device.
+---
+diff --git a/client/embed/embed.go b/client/embed/embed.go
+index 696aa47c1..fc70914c7 100644
+--- a/client/embed/embed.go
++++ b/client/embed/embed.go
+@@ -14,6 +14,7 @@ import (
+ 	"github.com/sirupsen/logrus"
+ 
+ 	"github.com/netbirdio/netbird/client/iface"
++	"github.com/netbirdio/netbird/client/iface/device"
+ 	"github.com/netbirdio/netbird/client/iface/netstack"
+ 	"github.com/netbirdio/netbird/client/iface/wgbackend"
+ 	"github.com/netbirdio/netbird/client/internal"
+@@ -56,6 +57,8 @@ type Client struct {
+ 	// inMemoryState is set when no StatePath was given in netstack mode,
+ 	// where the client changes nothing on the host that needs restoring.
+ 	inMemoryState bool
++	// tun is Options.TUN, registered for the interface while running.
++	tun device.TUNFactory
+ }
+ 
+ // Options configures a new Client.
+@@ -122,6 +125,15 @@ type Options struct {
+ 	NATExternalIPs []string
+ 	// Performance configures the tunnel's buffer pool cap and batch size.
+ 	Performance Performance
++	// InterfaceName overrides the tunnel interface name stored in the config.
++	// Clients running in the same process need distinct names.
++	InterfaceName string
++	// TUN, if set, supplies the packet device WireGuard reads from and writes
++	// to, instead of the userspace network stack. It is called for every
++	// interface the engine creates; Close on the returned TUN must make its
++	// pending Reads return. Dial, Listen* and the HTTP client do not reach the
++	// tunnel in this mode. Requires userspace mode and an InterfaceName.
++	TUN func() (wgbackend.TUN, error)
+ }
+ 
+ // Performance configures the embedded client's tunnel memory/throughput knobs.
+@@ -177,6 +189,10 @@ func New(opts Options) (*Client, error) {
+ 		}
+ 	}
+ 
++	if opts.TUN != nil && (opts.NoUserspace || opts.InterfaceName == "") {
++		return nil, errors.New("TUN requires userspace mode and an InterfaceName")
++	}
++
+ 	if opts.LogOutput != nil {
+ 		logrus.SetOutput(opts.LogOutput)
+ 	}
+@@ -228,6 +244,9 @@ func New(opts Options) (*Client, error) {
+ 		DNSLabels:           parsedLabels,
+ 		NATExternalIPs:      opts.NATExternalIPs,
+ 	}
++	if opts.InterfaceName != "" {
++		input.InterfaceName = &opts.InterfaceName
++	}
+ 	if opts.ConfigPath != "" {
+ 		config, err = profilemanager.UpdateOrCreateConfig(input)
+ 	} else {
+@@ -275,6 +294,7 @@ func New(opts Options) (*Client, error) {
+ 		// Without a path the default would be the installed client's state
+ 		// file, which this client must neither read nor overwrite.
+ 		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
++		tun:           opts.TUN,
+ 	}, nil
+ }
+ 
+@@ -287,10 +307,15 @@ func (c *Client) Start(startCtx context.Context) error {
+ 		return ErrClientAlreadyStarted
+ 	}
+ 
++	if c.tun != nil {
++		device.SetTUNOverride(c.config.WgIface, c.tun)
++	}
++
+ 	ctx, cancel := context.WithCancel(internal.CtxInitState(context.Background()))
+ 	defer func() {
+ 		if c.connect == nil {
+ 			cancel()
++			c.clearTUNOverride()
+ 		}
+ 	}()
+ 
+@@ -370,9 +395,11 @@ func (c *Client) Stop(ctx context.Context) error {
+ 	select {
+ 	case <-ctx.Done():
+ 		c.connect = nil
++		c.clearTUNOverride()
+ 		return ctx.Err()
+ 	case err := <-done:
+ 		c.connect = nil
++		c.clearTUNOverride()
+ 		if err != nil {
+ 			return fmt.Errorf("stop: %w", err)
+ 		}
+@@ -380,6 +407,12 @@ func (c *Client) Stop(ctx context.Context) error {
+ 	}
+ }
+ 
++func (c *Client) clearTUNOverride() {
++	if c.tun != nil {
++		device.SetTUNOverride(c.config.WgIface, nil)
++	}
++}
++
+ // GetConfig returns a copy of the internal client config.
+ func (c *Client) GetConfig() (profilemanager.Config, error) {
+ 	c.mu.Lock()
+diff --git a/client/iface/device/device_netstack.go b/client/iface/device/device_netstack.go
+index 69e0d6bba..b8e9fd142 100644
+--- a/client/iface/device/device_netstack.go
++++ b/client/iface/device/device_netstack.go
+@@ -35,6 +35,9 @@ type TunNetstackDevice struct {
+ 	device         *wgbackend.Device
+ 	filteredDevice *FilteredDevice
+ 	nsTun          *nbnetstack.NetStackTun
++	// detachedTun is the netstack's TUN when an override TUN carries the
++	// tunnel instead; nothing else closes it.
++	detachedTun wgbackend.TUN
+ 	udpMux         *udpmux.UniversalUDPMuxDefault
+ 	configurer     WGConfigurer
+ 
+@@ -73,9 +76,22 @@ func (t *TunNetstackDevice) create() (WGConfigurer, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("error creating tun device: %s", err)
+ 	}
+-	t.filteredDevice = newDeviceFilter(tunIface)
+ 	t.net = net
+ 
++	wgTun := tunIface
++	if factory := tunOverride(t.name); factory != nil {
++		wgTun, err = factory()
++		if err != nil {
++			if cErr := tunIface.Close(); cErr != nil {
++				log.Debugf("failed to close tun device: %v", cErr)
++			}
++			return nil, fmt.Errorf("override tun: %w", err)
++		}
++		log.Infof("interface %s: using the override TUN instead of the netstack", t.name)
++		t.detachedTun = tunIface
++	}
++	t.filteredDevice = newDeviceFilter(wgTun)
++
+ 	t.device = wgbackend.NewDevice(
+ 		t.filteredDevice,
+ 		t.bind,
+@@ -85,9 +101,10 @@ func (t *TunNetstackDevice) create() (WGConfigurer, error) {
+ 	t.configurer = configurer.NewUSPConfigurerNoUAPI(t.device, t.name, t.bind.ActivityRecorder())
+ 	err = t.configurer.ConfigureInterface(t.key, t.port)
+ 	if err != nil {
+-		if cErr := tunIface.Close(); cErr != nil {
++		if cErr := wgTun.Close(); cErr != nil {
+ 			log.Debugf("failed to close tun device: %v", cErr)
+ 		}
++		t.closeDetachedTun()
+ 		return nil, fmt.Errorf("error configuring interface: %s", err)
+ 	}
+ 
+@@ -130,6 +147,7 @@ func (t *TunNetstackDevice) Close() error {
+ 	if t.device != nil {
+ 		t.device.Close()
+ 	}
++	t.closeDetachedTun()
+ 
+ 	if t.udpMux != nil {
+ 		return t.udpMux.Close()
+@@ -137,6 +155,16 @@ func (t *TunNetstackDevice) Close() error {
+ 	return nil
+ }
+ 
++func (t *TunNetstackDevice) closeDetachedTun() {
++	if t.detachedTun == nil {
++		return
++	}
++	if err := t.detachedTun.Close(); err != nil {
++		log.Debugf("failed to close netstack tun: %v", err)
++	}
++	t.detachedTun = nil
++}
++
+ func (t *TunNetstackDevice) WgAddress() wgaddr.Address {
+ 	return t.address
+ }
+diff --git a/client/iface/device/tun_override.go b/client/iface/device/tun_override.go
+new file mode 100644
+index 000000000..747515166
+--- /dev/null
++++ b/client/iface/device/tun_override.go
+@@ -0,0 +1,38 @@
++package device
++
++import (
++	"sync"
++
++	"github.com/netbirdio/netbird/client/iface/wgbackend"
++)
++
++// TUNFactory returns a fresh packet device for one WireGuard device. It is
++// called again whenever the engine rebuilds the interface, because closing a
++// WireGuard device also closes its TUN.
++type TUNFactory func() (wgbackend.TUN, error)
++
++var (
++	tunOverridesMu sync.Mutex
++	tunOverrides   = map[string]TUNFactory{}
++)
++
++// SetTUNOverride makes the netstack device of the interface called name hand
++// WireGuard a TUN from factory instead of its gVisor netstack. This lets a
++// process that embeds the client move the tunnel's raw IP packets itself.
++// The netstack is still created, so code that needs one keeps working, but it
++// does not see the tunnel's packets. A nil factory removes the override.
++func SetTUNOverride(name string, factory TUNFactory) {
++	tunOverridesMu.Lock()
++	defer tunOverridesMu.Unlock()
++	if factory == nil {
++		delete(tunOverrides, name)
++		return
++	}
++	tunOverrides[name] = factory
++}
++
++func tunOverride(name string) TUNFactory {
++	tunOverridesMu.Lock()
++	defer tunOverridesMu.Unlock()
++	return tunOverrides[name]
++}

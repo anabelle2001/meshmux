@@ -1,0 +1,281 @@
+package dev.meshmux;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import androidx.lifecycle.LiveData;
+import androidx.lifecycle.MutableLiveData;
+
+import java.io.File;
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import dev.meshmux.core.CoreSession;
+import dev.meshmux.model.CoreStatus;
+import dev.meshmux.model.Profile;
+import dev.meshmux.model.ProfileStore;
+
+/**
+ * Process-wide link between the UI and the VPN service: owns the profile store, and while the
+ * service runs, a reference to its {@link CoreSession}. Native calls made on behalf of the UI run
+ * on one background thread so they never block the main thread and stay in order.
+ */
+public final class Repository {
+    private static final String TAG = "meshmux";
+    public static final int MTU = 1280;
+
+    private static Repository instance;
+
+    public static synchronized Repository get(Context context) {
+        if (instance == null) instance = new Repository(context.getApplicationContext());
+        return instance;
+    }
+
+    private final Context app;
+    private final ProfileStore store; // guarded by this
+    private final ExecutorService coreThread = Executors.newSingleThreadExecutor(r -> new Thread(r, "meshmux-core"));
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private volatile CoreSession session;
+    private volatile boolean serviceRunning;
+
+    private final MutableLiveData<List<Profile>> profiles = new MutableLiveData<>();
+    private final MutableLiveData<CoreStatus> status = new MutableLiveData<>(CoreStatus.EMPTY);
+    private final Map<String, String> loginUrlMap = new HashMap<>(); // main thread only
+    private final MutableLiveData<Map<String, String>> loginUrls = new MutableLiveData<>(new HashMap<>());
+    private final MutableLiveData<String> error = new MutableLiveData<>(null);
+
+    private Repository(Context app) {
+        this.app = app;
+        try {
+            store = new ProfileStore(new File(app.getFilesDir(), "meshmux.json"), new SecureRandom());
+        } catch (IOException e) {
+            // Deliberately fatal: silently starting over would lose the ULA prefix and slots.
+            throw new IllegalStateException("cannot load profiles", e);
+        }
+        profiles.setValue(snapshot());
+    }
+
+    // ---- profiles ----
+
+    public LiveData<List<Profile>> profiles() {
+        return profiles;
+    }
+
+    public synchronized List<Profile> snapshot() {
+        List<Profile> out = new ArrayList<>();
+        for (Profile p : store.profiles()) out.add(p.copy());
+        return out;
+    }
+
+    public synchronized Profile find(String id) {
+        Profile p = store.find(id);
+        return p == null ? null : p.copy();
+    }
+
+    public synchronized Profile newProfile(String kind) {
+        return store.newProfile(kind);
+    }
+
+    public synchronized boolean labelTaken(String kind, String label, String exceptId) {
+        return store.labelTaken(kind, label, exceptId);
+    }
+
+    public synchronized boolean anyActive() {
+        return store.anyActive();
+    }
+
+    public synchronized String ulaPrefix() {
+        return store.ulaPrefix();
+    }
+
+    /** Adds or replaces a profile, saves, and pushes the list to the core. */
+    public void save(Profile p) {
+        synchronized (this) {
+            if (store.find(p.id) == null) store.add(p.copy());
+            else store.update(p.copy());
+        }
+        changed();
+    }
+
+    public void setMode(String id, String mode) {
+        synchronized (this) {
+            Profile p = store.find(id);
+            if (p == null || p.mode.equals(mode)) return;
+            p.mode = mode;
+        }
+        changed();
+    }
+
+    public void move(int from, int to) {
+        synchronized (this) {
+            int n = store.profiles().size();
+            if (from < 0 || to < 0 || from >= n || to >= n) return;
+            store.move(from, to);
+        }
+        changed();
+    }
+
+    /** Logs the profile out (if the core runs), removes it and deletes its backend state. */
+    public void delete(String id) {
+        synchronized (this) {
+            if (!store.remove(id)) return;
+        }
+        File dir = new File(stateDir(), id);
+        CoreSession s = session;
+        coreThread.execute(() -> {
+            if (s != null) {
+                try {
+                    s.logout(id);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "logout " + id, e);
+                }
+            }
+        });
+        changed();
+        coreThread.execute(() -> deleteRecursively(dir));
+        main.post(() -> clearLoginUrl(id));
+    }
+
+    private void changed() {
+        synchronized (this) {
+            try {
+                store.save();
+            } catch (IOException e) {
+                Log.e(TAG, "save", e);
+                error.postValue("Couldn't save profiles: " + e.getMessage());
+            }
+        }
+        profiles.postValue(snapshot());
+        pushProfiles();
+    }
+
+    // ---- core session (owned by the service) ----
+
+    public File stateDir() {
+        return new File(app.getFilesDir(), "profiles");
+    }
+
+    /** The MeshMux.create config (docs/jni.md). */
+    public String coreConfigJson() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ula_prefix", ulaPrefix());
+            o.put("mtu", MTU);
+            o.put("state_dir", stateDir().getAbsolutePath());
+            return o.toString();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public void attachSession(CoreSession s) {
+        session = s;
+        pushProfiles();
+        refreshStatus();
+    }
+
+    public void detachSession() {
+        session = null;
+        status.postValue(CoreStatus.EMPTY);
+    }
+
+    public CoreSession session() {
+        return session;
+    }
+
+    public void setServiceRunning(boolean running) {
+        serviceRunning = running;
+    }
+
+    public boolean isServiceRunning() {
+        return serviceRunning;
+    }
+
+    private void pushProfiles() {
+        coreThread.execute(() -> {
+            CoreSession s = session;
+            if (s == null) return;
+            String json;
+            synchronized (Repository.this) {
+                json = store.toCoreJson();
+            }
+            try {
+                s.setProfiles(json);
+                error.postValue(null);
+            } catch (IllegalArgumentException e) {
+                error.postValue("The core rejected the profile list: " + e.getMessage());
+            } catch (RuntimeException e) {
+                Log.e(TAG, "setProfiles", e);
+                error.postValue("setProfiles failed: " + e);
+            }
+            refreshStatusNow();
+        });
+    }
+
+    // ---- status ----
+
+    public LiveData<CoreStatus> status() {
+        return status;
+    }
+
+    public void refreshStatus() {
+        coreThread.execute(this::refreshStatusNow);
+    }
+
+    private void refreshStatusNow() {
+        CoreSession s = session;
+        if (s == null) {
+            status.postValue(CoreStatus.EMPTY);
+            return;
+        }
+        try {
+            String json = s.status();
+            status.postValue(json == null ? CoreStatus.EMPTY : CoreStatus.parse(json));
+        } catch (JSONException | RuntimeException e) {
+            Log.w(TAG, "status", e);
+        }
+    }
+
+    // ---- errors and login URLs ----
+
+    public LiveData<String> error() {
+        return error;
+    }
+
+    public void postError(String message) {
+        error.postValue(message);
+    }
+
+    public LiveData<Map<String, String>> loginUrls() {
+        return loginUrls;
+    }
+
+    /** Main thread. */
+    public void setLoginUrl(String id, String url) {
+        loginUrlMap.put(id, url);
+        loginUrls.setValue(new HashMap<>(loginUrlMap));
+    }
+
+    /** Main thread. */
+    public void clearLoginUrl(String id) {
+        if (loginUrlMap.remove(id) != null) loginUrls.setValue(new HashMap<>(loginUrlMap));
+    }
+
+    private static void deleteRecursively(File f) {
+        File[] children = f.listFiles();
+        if (children != null) for (File c : children) deleteRecursively(c);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+}

@@ -1,0 +1,6 @@
+[submodule "vendor/tailscale"]
+	path = vendor/tailscale
+	url = https://github.com/tailscale/tailscale
+[submodule "vendor/netbird"]
+	path = vendor/netbird
+	url = https://github.com/netbirdio/netbird

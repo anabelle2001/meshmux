@@ -1,0 +1,101 @@
+package dev.meshmux.model;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** One overlay-network account, as stored by the app. */
+public final class Profile {
+    public static final String KIND_NETBIRD = "netbird";
+    public static final String KIND_TAILSCALE = "tailscale";
+
+    public static final String MODE_OFF = "off";
+    public static final String MODE_QUALIFIED = "qualified";
+    public static final String MODE_ON = "on";
+
+    public static final String DEFAULT_MANAGEMENT_URL = "https://api.netbird.io:443";
+
+    public String id;
+    public String kind = KIND_NETBIRD;
+    public String name = "";
+    public String label = "";
+    public String mode = MODE_OFF;
+    /** 1..65535, assigned once at creation, never reused. */
+    public int slot;
+    public String hostname = "";
+    // NetBird
+    public String managementUrl = DEFAULT_MANAGEMENT_URL;
+    public String setupKey = "";
+    // Tailscale
+    public String controlUrl = "";
+    public String authKey = "";
+
+    public Profile copy() {
+        try {
+            return fromJson(toJson());
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public boolean isNetbird() {
+        return KIND_NETBIRD.equals(kind);
+    }
+
+    public String displayName() {
+        return name == null || name.isEmpty() ? label : name;
+    }
+
+    /** Storage form (everything the app knows). */
+    public JSONObject toJson() throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", id);
+        o.put("kind", kind);
+        o.put("name", name);
+        o.put("label", label);
+        o.put("mode", mode);
+        o.put("slot", slot);
+        o.put("hostname", hostname);
+        o.put("management_url", managementUrl);
+        o.put("setup_key", setupKey);
+        o.put("control_url", controlUrl);
+        o.put("auth_key", authKey);
+        return o;
+    }
+
+    public static Profile fromJson(JSONObject o) throws JSONException {
+        Profile p = new Profile();
+        p.id = o.getString("id");
+        p.kind = o.getString("kind");
+        p.name = o.optString("name", "");
+        p.label = o.getString("label");
+        p.mode = o.optString("mode", MODE_OFF);
+        p.slot = o.getInt("slot");
+        p.hostname = o.optString("hostname", "");
+        p.managementUrl = o.optString("management_url", DEFAULT_MANAGEMENT_URL);
+        p.setupKey = o.optString("setup_key", "");
+        p.controlUrl = o.optString("control_url", "");
+        p.authKey = o.optString("auth_key", "");
+        return p;
+    }
+
+    /** The core's form, one element of the setProfiles array (docs/jni.md). */
+    public JSONObject toCoreJson() throws JSONException {
+        JSONObject backend = new JSONObject();
+        if (!hostname.isEmpty()) backend.put("hostname", hostname);
+        if (isNetbird()) {
+            if (!managementUrl.isEmpty()) backend.put("management_url", managementUrl);
+            if (!setupKey.isEmpty()) backend.put("setup_key", setupKey);
+        } else {
+            if (!controlUrl.isEmpty()) backend.put("control_url", controlUrl);
+            if (!authKey.isEmpty()) backend.put("auth_key", authKey);
+        }
+        JSONObject o = new JSONObject();
+        o.put("id", id);
+        o.put("kind", kind);
+        o.put("label", label);
+        o.put("mode", mode);
+        o.put("slot", slot);
+        o.put("backend", backend);
+        return o;
+    }
+}

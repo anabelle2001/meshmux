@@ -1,0 +1,21 @@
+[versions]
+agp = "9.1.1"
+appcompat = "1.7.1"
+material = "1.12.0"
+recyclerview = "1.4.0"
+browser = "1.8.0"
+lifecycle = "2.9.2"
+junit = "4.13.2"
+json = "20240303"
+
+[libraries]
+androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
+androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
+androidx-lifecycle-livedata = { group = "androidx.lifecycle", name = "lifecycle-livedata", version.ref = "lifecycle" }
+material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+json = { group = "org.json", name = "json", version.ref = "json" }
+
+[plugins]
+androidApplication = { id = "com.android.application", version.ref = "agp" }

@@ -1,0 +1,76 @@
+# JNI interface (`dev.meshmux.core.MeshMux`)
+
+The Android app talks to the Rust core only through
+[`MeshMux.java`](../android/app/src/main/java/dev/meshmux/core/MeshMux.java),
+implemented by the `meshmux-jni` crate (`libmeshmux_jni.so`). Everything is
+exchanged as JSON strings so the boundary stays small.
+
+## `create(configJson, listener)`
+
+```json
+{ "ula_prefix": "fd12:3456:789a::", "mtu": 1280, "state_dir": "/data/user/0/dev.meshmux/files/profiles" }
+```
+
+`ula_prefix` is generated once per install (random 40 bits after `fd`, RFC
+4193) and must stay the same afterwards, or every Qualified address changes.
+Each profile's backend keeps its state in `<state_dir>/<profile id>/`.
+
+## `setProfiles(handle, profilesJson)`
+
+Order matters: earlier profiles win conflicts between On profiles.
+
+```json
+[
+  { "id": "a1", "kind": "netbird", "label": "work", "mode": "qualified", "slot": 1,
+    "backend": { "hostname": "pixel", "management_url": "https://api.netbird.io:443" } },
+  { "id": "b2", "kind": "tailscale", "label": "home", "mode": "on", "slot": 2,
+    "backend": { "hostname": "pixel" } }
+]
+```
+
+`slot` picks the profile's /64 for Qualified addresses. Assign it once when
+the profile is created and never reuse it. `backend` is passed to `mmgo_new`
+(see [`go/meshmux_go.h`](../go/meshmux_go.h)) with `kind` and `state_dir`
+filled in by the core.
+
+## Events (`Listener.onEvent`)
+
+```json
+{ "type": "vpn_config_changed" }
+{ "type": "profile", "id": "a1", "event": { "type": "state", "state": "needs_login" } }
+{ "type": "profile", "id": "a1", "event": { "type": "login_url", "url": "https://..." } }
+{ "type": "profile", "id": "a1", "event": { "type": "state", "state": "error", "error": "..." } }
+{ "type": "conflicts_changed" }
+```
+
+`profile` events wrap the backend events from `meshmux_go.h`, except
+`network`, which the core consumes itself (it then emits `vpn_config_changed`
+or `conflicts_changed` if those changed).
+
+## `vpnConfig(handle)`
+
+```json
+{ "mtu": 1280,
+  "addresses": [ { "addr": "fd12:3456:789a::1", "prefix_len": 64 },
+                 { "addr": "fd12:3456:789a:1::646c:7dd7", "prefix_len": 64 },
+                 { "addr": "100.90.0.1", "prefix_len": 32 } ],
+  "routes": [ "fd12:3456:789a::/48", "2000::/128", "100.64.0.0/10" ],
+  "dns_servers": [ "fd12:3456:789a::53" ] }
+```
+
+Build the interface with exactly these values, plus
+`addDisallowedApplication(<own package>)` so the backends' own traffic
+doesn't loop into the tunnel. Then hand the descriptor to `attachTun`. The
+core takes ownership: it switches the descriptor to non-blocking, and when a
+new one is attached it stops reading the old one and closes it.
+
+## `status(handle)`
+
+```json
+{ "profiles": [ { "id": "a1", "state": "connected", "address": "fd12:3456:789a:1::646c:7dd7",
+                  "login_url": null, "error": null, "peers": 4,
+                  "peer_names": [ "laptop.work.netbird6", "..." ] } ],
+  "conflicts": [ { "winner": "b2", "loser": "c3", "reason": { "kind": "peer_address", "addr": "100.64.0.5" } } ] }
+```
+
+`state` is `off`, `starting`, `needs_login`, `connected`, `stopped` or `error`.

@@ -1,0 +1,53 @@
+<resources>
+    <string name="app_name">meshmux</string>
+    <string name="channel_service">VPN status</string>
+    <string name="channel_login">Login requests</string>
+    <string name="notification_running">Connected networks are reachable through the VPN.</string>
+    <string name="notification_login_title">Log in to %1$s</string>
+    <string name="notification_login_text">Tap to open the login page.</string>
+
+    <string name="native_missing">The networking core is missing from this build, so nothing can connect.\n(%1$s)</string>
+    <string name="vpn_revoked">The VPN was turned off by the system or another VPN app.</string>
+    <string name="vpn_consent_declined">VPN permission was not granted. Change a profile\'s mode to ask again.</string>
+    <string name="conflict_text">%1$s and %2$s both want the same %3$s. %1$s wins because it is higher in the list. Switch %4$s to Qualified mode to reach both.</string>
+    <string name="empty_profiles">No profiles yet. Add a NetBird or Tailscale account.</string>
+    <string name="add_profile">Add profile</string>
+
+    <string name="kind_netbird">NetBird</string>
+    <string name="kind_tailscale">Tailscale</string>
+    <string name="profile_subtitle">%1$s · %2$s · priority %3$d</string>
+    <string name="mode_off">Off</string>
+    <string name="mode_qualified">Qualified</string>
+    <string name="mode_on">On</string>
+    <string name="log_in">Log in</string>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
+    <string name="state_off">Off</string>
+    <string name="state_not_running">Waiting for the VPN service</string>
+    <plurals name="peers">
+        <item quantity="one">%d peer</item>
+        <item quantity="other">%d peers</item>
+    </plurals>
+
+    <string name="title_add">Add profile</string>
+    <string name="title_edit">Edit profile</string>
+    <string name="field_kind">Network</string>
+    <string name="field_name">Display name</string>
+    <string name="field_label">Label</string>
+    <string name="field_label_help">Lowercase letters, digits and hyphens. Used in Qualified names.</string>
+    <string name="field_hostname">Device name</string>
+    <string name="field_management_url">Management URL</string>
+    <string name="field_setup_key">Setup key (optional)</string>
+    <string name="field_control_url">Control server URL (optional)</string>
+    <string name="field_auth_key">Auth key (optional)</string>
+    <string name="keys_help">Without a key you\'ll be asked to log in in the browser.</string>
+    <string name="qualified_example">In Qualified mode, peers are reachable as %1$s</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+    <string name="delete_title">Delete %1$s?</string>
+    <string name="delete_message">This logs the device out of the account and removes its keys from this phone.</string>
+    <string name="error_label_invalid">Use a-z, 0-9 and -, not starting or ending with -</string>
+    <string name="error_label_taken">Another profile of this kind already uses this label</string>
+    <string name="error_label_required">Required</string>
+    <string name="error_name_required">Required</string>
+</resources>

@@ -1,0 +1,17 @@
+[package]
+name = "meshmux"
+description = "Run several overlay networks (NetBird, Tailscale, ...) through one tunnel, with address-collision handling"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["runtime"]
+# Threaded I/O driver for a TUN file descriptor. Without it the crate is a pure
+# packet-in/packet-out state machine.
+runtime = ["dep:libc"]
+serde = ["dep:serde"]
+
+[dependencies]
+libc = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
