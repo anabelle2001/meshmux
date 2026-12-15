@@ -150,6 +150,8 @@ pkgs.testers.runNixOSTest {
     with subtest("the gateway is reachable over each network"):
         client.wait_until_succeeds("ping -c1 -W5 gateway.netbird.test", timeout=60)
         client.wait_until_succeeds("ping -c1 -W5 gateway.ts.tailscale6", timeout=60)
+        # nb is On: its Qualified names work next to its own.
+        client.succeed("ping -c1 -W5 gateway.nb.netbird6", "ping -c1 -W5 gateway.netbird.test")
         client.wait_until_succeeds("meshmux status --json | jq -e '[.profiles[].devices[].online] == [true, true]'", timeout=60)
         assert seen_as() == DIRECT, "no exit node chosen yet"
 

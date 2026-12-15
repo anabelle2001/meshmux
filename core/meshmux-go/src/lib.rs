@@ -35,6 +35,7 @@ mod ffi {
         pub fn mmgo_free(handle: u64);
         pub fn mmgo_send(handle: u64, packet: *const u8, len: usize);
         pub fn mmgo_logout(handle: u64) -> c_int;
+        pub fn mmgo_login(handle: u64) -> c_int;
         pub fn mmgo_set_exit_node(handle: u64, id: *const c_char) -> c_int;
         pub fn mmgo_last_error() -> *mut c_char;
         pub fn mmgo_free_string(s: *mut c_char);
@@ -59,6 +60,9 @@ mod ffi {
     pub unsafe fn mmgo_free(_: u64) {}
     pub unsafe fn mmgo_send(_: u64, _: *const u8, _: usize) {}
     pub unsafe fn mmgo_logout(_: u64) -> c_int {
+        -1
+    }
+    pub unsafe fn mmgo_login(_: u64) -> c_int {
         -1
     }
     pub unsafe fn mmgo_set_exit_node(_: u64, _: *const c_char) -> c_int {
@@ -165,6 +169,16 @@ impl GoBackend {
         match unsafe { ffi::mmgo_start(self.handle) } {
             0 => Ok(()),
             _ => Err(last_error("starting backend")),
+        }
+    }
+
+    /// The user wants to log in now: a `login_url` event with
+    /// `"requested": true` follows, with a page that is still good.
+    pub fn login(&self) -> Result<(), String> {
+        // SAFETY: as above.
+        match unsafe { ffi::mmgo_login(self.handle) } {
+            0 => Ok(()),
+            _ => Err(last_error("logging in")),
         }
     }
 

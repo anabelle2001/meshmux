@@ -6,8 +6,9 @@ of NetBird and Tailscale accounts, through one VPN tunnel.
 Each account is a *profile* with a mode:
 
 * **Off**: disconnected.
-* **On**: the network's own addresses and names, as in the official app.
-* **Qualified**: peers are reached as `laptop.work.netbird6` /
+* **On**: the network's own addresses and names, as in the official app, plus the
+  Qualified ones below.
+* **Qualified**: peers are reached only as `laptop.work.netbird6` /
   `nas.home.tailscale6`, which resolve to IPv6 addresses unique to that
   profile, so accounts with clashing addresses can all be connected.
 

@@ -52,6 +52,13 @@ The network's own addresses and names, unchanged: `100.x.y.z`,
 `laptop.netbird.cloud`, `nas.tail1234.ts.net`. This is what the official apps
 give you.
 
+Qualified names and addresses (below) work at the same time. They can't
+collide, so whatever happens to the native address, a device always has one
+that reaches it. The core remembers the flows the device started to a
+Qualified address, because only that tells whether a packet from the peer has
+to be translated back; everything else from the peer arrives unchanged. One
+corner is unsupported: the same local and remote port used both ways at once.
+
 The routes the device gets are each On profile's networks (e.g.
 `100.108.0.0/16` for a NetBird account, `100.64.0.0/10` for a tailnet). Inside
 the tunnel, a destination goes to:
@@ -81,6 +88,8 @@ than needed. `ProfileConfig::overrides` settles single devices of an On
 profile:
 
 * `qualified`: the device is reached by its Qualified name and address only.
+  (Its native name still resolves, to the Qualified address, unless another
+  network uses that name.)
   It gives up its own address, so the other network's device gets it,
   whatever the list order.
 * `ignore`: nothing changes, but it is no longer reported as a conflict.

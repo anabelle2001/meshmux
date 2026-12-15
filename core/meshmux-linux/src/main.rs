@@ -107,7 +107,7 @@ enum Cmd {
     Device {
         profile: String,
         device: String,
-        /// Reach this device by its Qualified name only, freeing its address.
+        /// Use only its Qualified name, leaving its address to the other device.
         #[arg(long, group = "choice")]
         use_qualified: bool,
         /// Stop warning about its address collision.
@@ -222,7 +222,13 @@ fn run(cli: Cli) -> Result<(), String> {
         },
         Cmd::Status { json: true } => println!("{}", serde_json::to_string_pretty(&status()?).expect("status serializes")),
         Cmd::Status { json: false } => show::status(&status()?),
-        Cmd::Login { profile } => login(&status, &profile)?,
+        Cmd::Login { profile } => {
+            let p = show::find_profile(&status()?, &profile)?.clone();
+            if p["mode"] != "off" && p["state"] != "connected" {
+                control::call(&socket, &Request::Login { profile: profile.clone() })?;
+            }
+            login(&status, &profile)?;
+        }
         Cmd::Devices { profile } => show::devices(&status()?, profile.as_deref())?,
         Cmd::Device { profile, device, use_qualified, ignore, reset } => {
             let choice = match (use_qualified, ignore, reset) {
@@ -278,7 +284,11 @@ fn login(status: &dyn Fn() -> Result<Value, String>, profile: &str) -> Result<()
             _ => {}
         }
         if let Some(url) = p["login_url"].as_str().filter(|u| *u != shown) {
-            println!("Open this in a browser to log in:\n\n  {url}\n\nWaiting...");
+            println!("Open this in a browser to log in:\n\n  {url}\n");
+            if let Some(code) = p["login_code"].as_str() {
+                println!("The page asks you to confirm this code: {code}\n");
+            }
+            println!("Waiting...");
             shown = url.to_string();
         }
         std::thread::sleep(Duration::from_secs(1));

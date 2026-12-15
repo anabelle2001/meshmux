@@ -50,11 +50,12 @@ type nbBackend struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	pokeCh chan struct{}
+	pokeCh  chan struct{}
+	loginCh chan struct{} // login requests, for loginAttempt
 }
 
 func newNetBird(inst *instance) *nbBackend {
-	return &nbBackend{inst: inst, pokeCh: make(chan struct{}, 1)}
+	return &nbBackend{inst: inst, pokeCh: make(chan struct{}, 1), loginCh: make(chan struct{}, 1)}
 }
 
 func (b *nbBackend) poke() {
@@ -62,6 +63,17 @@ func (b *nbBackend) poke() {
 	case b.pokeCh <- struct{}{}:
 	default:
 	}
+}
+
+func (b *nbBackend) login() error {
+	if err := b.start(); err != nil {
+		return err
+	}
+	select {
+	case b.loginCh <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 func (b *nbBackend) cfgPath() string { return filepath.Join(b.inst.cfg.StateDir, nbConfigFile) }
@@ -196,6 +208,10 @@ func readNetBirdKey(cfgPath string) (string, error) {
 // loginInteractive registers the peer through the management server's
 // device authorization (RFC 8628) flow when it isn't registered yet: the
 // user opens the verification URL in any browser and confirms the code.
+//
+// A code is good for one visit. When the user comes back after abandoning
+// one, or the code was refused or ran out, the next login request (see
+// instance.login) gets a new one. Until then nothing is polled.
 func (b *nbBackend) loginInteractive(ctx context.Context, client *embed.Client) error {
 	cfg, err := client.GetConfig()
 	if err != nil {
@@ -204,16 +220,57 @@ func (b *nbBackend) loginInteractive(ctx context.Context, client *embed.Client) 
 	// Registration happens here, not in embed's Start, so the device name has
 	// to be passed the same way embed does; otherwise the OS hostname is used.
 	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, b.inst.cfg.Hostname)
-	auth := nbandroid.NewAuthWithConfig(ctx, &cfg, b.cfgPath())
-	res := make(chan error, 1)
+	newAuth := func(ctx context.Context) *nbandroid.Auth {
+		return nbandroid.NewAuthWithConfig(ctx, &cfg, b.cfgPath())
+	}
+	for {
+		again, err := b.loginAttempt(ctx, newAuth)
+		if !again {
+			// A request that came too late must not open a page next time.
+			b.inst.loginWanted.Store(false)
+			select {
+			case <-b.loginCh:
+			default:
+			}
+			return err
+		}
+	}
+}
+
+// loginAttempt runs one code's worth of login. again means another attempt
+// was asked for.
+func (b *nbBackend) loginAttempt(parent context.Context, newAuth func(context.Context) *nbandroid.Auth) (again bool, err error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	res := make(nbLoginResult, 1)
+	page := &nbLoginPage{ctx: ctx, inst: b.inst}
 	// isAndroidTV=true forces the device code flow: PKCE would need a
 	// browser redirect back to a localhost listener in this process.
-	auth.Login(nbLoginResult(res), nbURLOpener{ctx, b.inst}, true)
-	select {
-	case err := <-res:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	newAuth(ctx).Login(res, page, true)
+	over := false // the code is dead; only a new attempt helps
+	for {
+		select {
+		case <-parent.Done():
+			return false, parent.Err()
+		case err := <-res:
+			// Anything that goes wrong between showing the page and getting
+			// a token means the user didn't finish: cancelled, or too late.
+			if err != nil && page.wasShown() && strings.Contains(err.Error(), "interactive sso login failed") {
+				b.inst.logf("login not finished: %v", err)
+				over = true
+				b.inst.loginPageOver()
+				if b.inst.loginWanted.Load() {
+					return true, nil
+				}
+				continue
+			}
+			return false, err
+		case <-b.loginCh:
+			if !over && page.give() {
+				continue
+			}
+			return true, nil
+		}
 	}
 }
 
@@ -222,24 +279,48 @@ type nbLoginResult chan error
 func (r nbLoginResult) OnSuccess()        { r <- nil }
 func (r nbLoginResult) OnError(err error) { r <- err }
 
-type nbURLOpener struct {
-	ctx  context.Context // the run's: once stopped, no more events
+// nbLoginPage is the page of one login attempt.
+type nbLoginPage struct {
+	ctx  context.Context // the attempt's: once over, no more events
 	inst *instance
+
+	mu        sync.Mutex
+	url, code string
+	given     bool // in answer to a login request
 }
 
-func (o nbURLOpener) Open(verificationURL, userCode string) {
-	// verification_uri_complete already carries the user code; with only
-	// the plain URI the user has to type userCode, so log it.
+// Open is called by the login flow once it has a code.
+func (o *nbLoginPage) Open(verificationURL, userCode string) {
 	if verificationURL == "" || o.ctx.Err() != nil {
 		return
 	}
-	if userCode != "" && !strings.Contains(verificationURL, userCode) {
-		o.inst.logf("login code: %s", userCode)
-	}
-	o.inst.loginURL(verificationURL)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.url, o.code = verificationURL, userCode
+	o.given = o.inst.loginURL(o.url, o.code)
 }
 
-func (o nbURLOpener) OnLoginSuccess() {}
+func (o *nbLoginPage) wasShown() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.url != ""
+}
+
+// give answers a login request with this page. False if it was already given
+// out, so its code may have been used.
+func (o *nbLoginPage) give() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.given {
+		return !o.inst.loginWanted.Load() // Open just answered this very request
+	}
+	if o.url != "" {
+		o.given = o.inst.loginURL(o.url, o.code)
+	}
+	return true // if there is no page yet, Open will answer
+}
+
+func (o *nbLoginPage) OnLoginSuccess() {}
 
 func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 	tick := time.NewTicker(2 * time.Second)

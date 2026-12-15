@@ -12,9 +12,7 @@ import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -52,8 +50,7 @@ public final class Repository {
 
     private final MutableLiveData<List<Profile>> profiles = new MutableLiveData<>();
     private final MutableLiveData<CoreStatus> status = new MutableLiveData<>(CoreStatus.EMPTY);
-    private final Map<String, String> loginUrlMap = new HashMap<>(); // main thread only
-    private final MutableLiveData<Map<String, String>> loginUrls = new MutableLiveData<>(new HashMap<>());
+    private final MutableLiveData<LoginPage> loginPage = new MutableLiveData<>();
     private final MutableLiveData<Boolean> enabled = new MutableLiveData<>();
     private final MutableLiveData<ExitChoice> exitNode = new MutableLiveData<>();
     private String lastStatus; // core thread only
@@ -179,7 +176,6 @@ public final class Repository {
             if (s == null || !s.forget(id)) deleteRecursively(new File(stateDir(), id));
         });
         changed();
-        main.post(() -> clearLoginUrl(id));
     }
 
     private void changed() {
@@ -302,8 +298,45 @@ public final class Repository {
         error.postValue(message);
     }
 
-    public LiveData<Map<String, String>> loginUrls() {
-        return loginUrls;
+    /** A login page the user asked for with {@link #login}. Handled once, by whoever opens it. */
+    public static final class LoginPage {
+        public final String profile, url, code;
+        private boolean taken;
+
+        LoginPage(String profile, String url, String code) {
+            this.profile = profile;
+            this.url = url;
+            this.code = code;
+        }
+
+        /** True the first time only. Main thread. */
+        public boolean take() {
+            boolean first = !taken;
+            taken = true;
+            return first;
+        }
+    }
+
+    public LiveData<LoginPage> loginPage() {
+        return loginPage;
+    }
+
+    public void postLoginPage(String profile, String url, String code) {
+        loginPage.postValue(new LoginPage(profile, url, code));
+    }
+
+    /** Gets a login page that is still good; it arrives in {@link #loginPage}. */
+    public void login(String id) {
+        coreThread.execute(() -> {
+            CoreSession s = session;
+            if (s == null) return;
+            try {
+                s.login(id);
+            } catch (RuntimeException e) {
+                error.postValue("Couldn't log in: " + e.getMessage());
+            }
+            refreshStatusNow();
+        });
     }
 
     /** The provider named in Android's "Private DNS" setting while the service runs, or null. */
@@ -313,17 +346,6 @@ public final class Repository {
 
     public void setPrivateDns(String provider) {
         privateDns.postValue(provider);
-    }
-
-    /** Main thread. */
-    public void setLoginUrl(String id, String url) {
-        loginUrlMap.put(id, url);
-        loginUrls.setValue(new HashMap<>(loginUrlMap));
-    }
-
-    /** Main thread. */
-    public void clearLoginUrl(String id) {
-        if (loginUrlMap.remove(id) != null) loginUrls.setValue(new HashMap<>(loginUrlMap));
     }
 
     private static void deleteRecursively(File f) {

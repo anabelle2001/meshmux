@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -104,5 +105,34 @@ func TestNewInstanceValidation(t *testing.T) {
 	freeInstance(h)
 	if lookup(h) != nil {
 		t.Error("handle still registered after free")
+	}
+}
+
+// A login page is handed out once; after that only a new code will do.
+func TestNBLoginPageIsGivenOnce(t *testing.T) {
+	var events []string
+	eventHook = func(_ uint64, b []byte) { events = append(events, string(b)) }
+	t.Cleanup(func() { eventHook = nil })
+	inst := &instance{h: 1}
+	page := &nbLoginPage{ctx: t.Context(), inst: inst}
+
+	inst.loginWanted.Store(true)
+	if !page.give() || len(events) != 0 {
+		t.Error("before there is a page, the request should wait for it")
+	}
+	inst.loginWanted.Store(false)
+	page.Open("https://login.example/?user_code=AB-CD", "AB-CD") // nobody asked yet
+	last := func() string { return events[len(events)-1] }
+	if want := `{"type":"login_url","url":"https://login.example/?user_code=AB-CD","code":"AB-CD","requested":false}`; last() != want {
+		t.Errorf("got %s", last())
+	}
+	n := len(events)
+	inst.loginWanted.Store(true)
+	if !page.give() || len(events) != n+1 || !strings.Contains(last(), `"requested":true`) {
+		t.Errorf("the first request should get this page: %v", events)
+	}
+	inst.loginWanted.Store(true)
+	if page.give() || len(events) != n+1 {
+		t.Error("the second request needs a new code")
 	}
 }

@@ -235,13 +235,18 @@ public final class MeshMuxVpnService extends VpnService {
         String type = event.optString("type");
         if ("login_url".equals(type)) {
             String url = event.optString("url");
-            repo.setLoginUrl(id, url);
+            if (url.isEmpty()) { // cancelled or expired
+                Notifications.cancelLogin(this, id);
+                repo.refreshStatus();
+                return;
+            }
+            String code = event.optString("code", "");
             Profile p = repo.find(id);
-            Notifications.showLogin(this, id, p == null ? id : p.displayName(), url);
+            Notifications.showLogin(this, id, p == null ? id : p.displayName(), code);
+            if (event.optBoolean("requested")) repo.postLoginPage(id, url, code);
         } else if ("state".equals(type)) {
             String state = event.optString("state");
             if (!"needs_login".equals(state)) {
-                repo.clearLoginUrl(id);
                 Notifications.cancelLogin(this, id);
             }
         }

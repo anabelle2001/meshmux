@@ -48,6 +48,10 @@ public final class CoreSession {
         if (handle != 0) MeshMux.setUpstreamDns(handle, servers);
     }
 
+    public synchronized void login(String profileId) {
+        if (handle != 0) MeshMux.login(handle, profileId);
+    }
+
     /** False if the session is closed and nothing was done. */
     public synchronized boolean forget(String profileId) {
         if (handle == 0) return false;

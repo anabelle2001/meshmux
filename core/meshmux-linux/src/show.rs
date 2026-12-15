@@ -33,6 +33,11 @@ fn profile_name<'a>(status: &'a Value, id: &'a Value) -> &'a str {
     list(&status["profiles"]).find(|p| p["id"] == *id).map_or(text(id), |p| text(&p["name"]))
 }
 
+/// The login code, for comparing with the page.
+pub fn code(p: &Value) -> String {
+    p["login_code"].as_str().map(|c| format!("(code {c})")).unwrap_or_default()
+}
+
 /// The exit node in a few words, for one-line displays.
 pub fn exit_summary(status: &Value) -> String {
     let x = &status["exit_node"];
@@ -71,7 +76,7 @@ pub fn status(status: &Value) {
     for p in list(&status["profiles"]) {
         let name = text(&p["name"]);
         if let Some(url) = p["login_url"].as_str() {
-            notes.push(format!("{name}: log in at {url}"));
+            notes.push(format!("{name}: log in at {url} {}", code(p)));
         }
         if let Some(e) = p["error"].as_str() {
             notes.push(format!("{name}: {e}"));
@@ -114,7 +119,9 @@ pub fn device(status: &Value, profile: &str, name: &str) -> Result<(), String> {
     println!("  DNS   {}", text(&d["dns"]));
     println!("  IPv4  {}", d["v4"].as_str().unwrap_or("-"));
     println!("  IPv6  {}", d["v6"].as_str().unwrap_or("-"));
-    if d["qualified"] == true {
+    if d["qualified"] != true {
+        println!("  Always also {} ({})", text(&d["qualified_name"]), text(&d["qualified_v6"]));
+    } else {
         println!("  Inside its own network it is {}", d["network_v4"].as_str().or(d["network_v6"].as_str()).unwrap_or("-"));
     }
     for c in list(&d["collisions"]) {
@@ -124,7 +131,7 @@ pub fn device(status: &Value, profile: &str, name: &str) -> Result<(), String> {
         println!("\nAddress collision: {} also belongs to {other} and reaches {reaches}.", addrs.join(", "));
     }
     if collides(d) {
-        println!("Use --use-qualified to reach this one as {}, or --ignore.", text(&d["qualified_name"]));
+        println!("{} always works. --use-qualified leaves the shared address to the other device; --ignore stops this warning.", text(&d["qualified_name"]));
     } else if d["override"] == "ignore" {
         println!("You chose to ignore collisions of this device (--reset to undo).");
     } else if d["override"] == "qualified" {

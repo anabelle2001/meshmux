@@ -49,6 +49,8 @@ final class DeviceMenu {
         address(sheet, R.id.row_dns, R.id.dns, d.dns);
         address(sheet, R.id.row_v4, R.id.v4, d.v4);
         address(sheet, R.id.row_v6, R.id.v6, d.v6);
+        address(sheet, R.id.row_qualified, R.id.qualified, d.qualified ? null : d.qualifiedName);
+        address(sheet, R.id.row_qualified_v6, R.id.qualified_v6, d.qualified ? null : d.qualifiedV6);
         address(sheet, R.id.row_own, R.id.own, !d.qualified ? null : d.networkV4 != null ? d.networkV4 : d.networkV6);
 
         View warning = find(sheet, R.id.collision);

@@ -42,6 +42,8 @@ type backend interface {
 	start() error
 	stop() error
 	logout() error
+	// login answers instance.login; see there. It starts the client if needed.
+	login() error
 	// poke makes a running client pick up a changed instance.exitNode soon.
 	poke()
 }
@@ -63,6 +65,9 @@ type instance struct {
 	// exitNode is the wanted exit node's ID, or "" for none. Backends apply
 	// it whenever they are connected and it isn't in effect.
 	exitNode atomic.Value // string
+
+	// loginWanted is set from a login request until its login_url event.
+	loginWanted atomic.Bool
 }
 
 func (i *instance) wantedExitNode() string {
@@ -258,19 +263,47 @@ func (i *instance) setError(err error) {
 	i.emit(stateEvent{Type: "state", State: "error", Error: err.Error()})
 }
 
-func (i *instance) loginURL(url string) {
+// loginURL reports where to log in; code is what the page should show, if
+// the network uses codes. It answers a pending login request, if there is one,
+// and returns whether it did. Without one, repeats are dropped.
+func (i *instance) loginURL(url, code string) bool {
+	if url == "" {
+		return false
+	}
+	requested := i.loginWanted.Swap(false)
 	i.evMu.Lock()
-	if url == "" || url == i.lastURL {
+	if url == i.lastURL && !requested {
 		i.evMu.Unlock()
-		return
+		return false
 	}
 	i.lastURL = url
 	i.evMu.Unlock()
 	i.setState("needs_login")
 	i.emit(struct {
-		Type string `json:"type"`
-		URL  string `json:"url"`
-	}{"login_url", url})
+		Type      string `json:"type"`
+		URL       string `json:"url"`
+		Code      string `json:"code,omitempty"`
+		Requested bool   `json:"requested"`
+	}{"login_url", url, code, requested})
+	return requested
+}
+
+// loginPageOver reports that the last login page is of no use any more.
+func (i *instance) loginPageOver() {
+	i.evMu.Lock()
+	i.lastURL = ""
+	i.evMu.Unlock()
+	i.emit(map[string]any{"type": "login_url", "url": "", "requested": false})
+}
+
+// login is called when the user wants to log in now. A login_url event with
+// requested=true follows, whose page hasn't been given out this way before
+// (a code can be used only once, even if the login was then cancelled).
+func (i *instance) login() error {
+	i.opMu.Lock()
+	defer i.opMu.Unlock()
+	i.loginWanted.Store(true)
+	return i.be.login()
 }
 
 func (i *instance) network(n *network) {

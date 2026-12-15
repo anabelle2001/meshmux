@@ -53,6 +53,39 @@ fn spawn_event_thread(vm: jni::JavaVM, listener: GlobalRef) -> Sender<String> {
     tx
 }
 
+/// Sends this process's stderr, where the Go clients log, to Android's log.
+#[cfg(target_os = "android")]
+fn log_stderr() {
+    use std::ffi::{c_char, c_int, CString};
+    use std::io::{BufRead, BufReader};
+    use std::os::fd::FromRawFd;
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut fds = [0; 2];
+        // SAFETY: fds has room for two descriptors; both calls are checked.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) < 0 || libc::dup2(fds[1], 2) < 0 } {
+            return;
+        }
+        // SAFETY: the pipe's read end is ours alone.
+        let reader = BufReader::new(unsafe { std::fs::File::from_raw_fd(fds[0]) });
+        let _ = thread::Builder::new().name("meshmux-log".into()).spawn(move || {
+            for line in reader.split(b'\n').map_while(Result::ok) {
+                if let Ok(line) = CString::new(line) {
+                    // SAFETY: both are valid C strings. 4 is ANDROID_LOG_INFO.
+                    unsafe { __android_log_write(4, c"meshmux-go".as_ptr(), line.as_ptr()) };
+                }
+            }
+        });
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn log_stderr() {}
+
 #[no_mangle]
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_create(
     mut env: JNIEnv,
@@ -60,6 +93,7 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_create(
     config: JString,
     listener: JObject,
 ) -> jlong {
+    log_stderr();
     let Some(config) = read_string(&mut env, &config) else { return 0 };
     let config: Config = match serde_json::from_str(&config) {
         Ok(c) => c,
@@ -155,6 +189,15 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_setUpstreamDns(
     }
     // SAFETY: as above.
     unsafe { instance(handle) }.controller.set_upstream_dns(&list);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_login(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
+    let Some(id) = read_string(&mut env, &id) else { return };
+    // SAFETY: as above.
+    if let Err(e) = unsafe { instance(handle) }.controller.login(&id) {
+        throw(&mut env, "java/lang/IllegalStateException", &e);
+    }
 }
 
 #[no_mangle]

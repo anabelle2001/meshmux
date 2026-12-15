@@ -11,7 +11,6 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
 import dev.meshmux.R;
-import dev.meshmux.ui.Browser;
 import dev.meshmux.ui.MainActivity;
 
 public final class Notifications {
@@ -49,18 +48,22 @@ public final class Notifications {
         return 1000 + (profileId.hashCode() & 0xffff);
     }
 
-    /** Needs POST_NOTIFICATIONS on API 33+; silently does nothing without it. */
+    /**
+     * Asks for a login. While the login page is open it doubles as the place to compare the code.
+     * Needs POST_NOTIFICATIONS on API 33+; silently does nothing without it.
+     */
     @SuppressWarnings("MissingPermission")
-    static void showLogin(Context c, String profileId, String profileName, String url) {
-        // If the page can't load, go to the app, which explains why.
-        Intent view = (SystemVpn.blocksOtherTraffic() ? new Intent(c, MainActivity.class) : Browser.loginIntent(c, url))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        PendingIntent pi = PendingIntent.getActivity(c, loginId(profileId), view,
+    static void showLogin(Context c, String profileId, String profileName, String code) {
+        // Through the app rather than straight to the page: the app makes sure the code is unused.
+        Intent open = new Intent(c, MainActivity.class).putExtra(MainActivity.EXTRA_LOGIN, profileId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pi = PendingIntent.getActivity(c, loginId(profileId), open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new NotificationCompat.Builder(c, CHANNEL_LOGIN)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(c.getString(R.string.notification_login_title, profileName))
-                .setContentText(c.getString(R.string.notification_login_text))
+                .setContentText(code.isEmpty() ? c.getString(R.string.notification_login_text)
+                        : c.getString(R.string.notification_login_code, code))
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

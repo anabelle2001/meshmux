@@ -63,6 +63,12 @@ public final class MeshMux {
     public static native void setUpstreamDns(long handle, String[] servers);
 
     /**
+     * The user wants to log in now. A login_url event with "requested": true follows, whose page is
+     * still good; open that one, since a login code works only once.
+     */
+    public static native void login(long handle, String profileId);
+
+    /**
      * Logs a profile out and deletes its state directory, in the background. Call before removing
      * it with {@link #setProfiles}.
      */

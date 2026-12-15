@@ -36,7 +36,8 @@ pub enum Mode {
     /// to an IPv6 address in the profile's own /64. Can't collide with
     /// anything, so any number of profiles can be Qualified at once.
     Qualified,
-    /// The network's own IPv4/IPv6 addresses and DNS names, unchanged. If two
+    /// The network's own IPv4/IPv6 addresses and DNS names, unchanged, next to
+    /// the Qualified ones. If two
     /// On profiles claim the same address, the one listed first wins and the
     /// overlap is reported as a [`Conflict`](crate::engine::Conflict).
     On,

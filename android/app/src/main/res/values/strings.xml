@@ -11,7 +11,7 @@
     <string name="vpn_consent_declined">Android didn\'t give meshmux permission to set up a VPN. If another VPN app is set to \u201cAlways-on\u201d, turn that off in VPN settings first.</string>
     <string name="vpn_settings">VPN settings</string>
     <string name="try_again">Try again</string>
-    <string name="conflict_text">%1$s and %2$s use some of the same addresses. Those go to %1$s, which is higher in the list. Tap \u26A0 next to a device to choose, or set %2$s to Qualified to reach all of both.</string>
+    <string name="conflict_text">%1$s and %2$s use some of the same addresses. Those reach %1$s, which is higher in the list. Devices in %2$s still work by their Qualified names. Tap \u26A0 next to a device to choose.</string>
     <string name="empty_profiles">No profiles yet. Add a NetBird or Tailscale account.</string>
     <string name="add_profile">Add profile</string>
 
@@ -26,9 +26,9 @@
     <string name="move_down">Move down</string>
     <string name="state_off">Off</string>
     <string name="state_not_running">Waiting for the VPN service</string>
-    <plurals name="peers">
-        <item quantity="one">%d peer</item>
-        <item quantity="other">%d peers</item>
+    <plurals name="devices">
+        <item quantity="one">%1$d device, %2$d online</item>
+        <item quantity="other">%1$d devices, %2$d online</item>
     </plurals>
 
     <string name="title_add">Add profile</string>
@@ -47,14 +47,12 @@
     <string name="save">Save</string>
     <string name="delete">Delete</string>
     <string name="delete_title">Delete %1$s?</string>
-    <string name="delete_message">This logs the device out of the account and removes its keys from this phone.</string>
+    <string name="delete_message">This logs the device out and removes its keys from this phone. If your account isn\\\'t allowed to remove devices from the network, it stays listed there as offline until an admin removes it.</string>
     <string name="error_label_invalid">Use a-z, 0-9 and -, not starting or ending with -</string>
     <string name="error_label_taken">Another profile of this kind already uses this label</string>
     <string name="error_label_required">Required</string>
     <string name="error_name_required">Required</string>
     <string name="login_shared_session">Check the account: this browser may reuse one you\'re already signed in to.</string>
-    <string name="peers_show">%1$s ▾</string>
-    <string name="peers_hide">%1$s ▴</string>
 
     <string name="main_switch">meshmux on or off</string>
     <string name="state_disabled">meshmux is off</string>
@@ -76,18 +74,20 @@
     <string name="address_dns">Name</string>
     <string name="address_v4">IPv4</string>
     <string name="address_v6">IPv6</string>
+    <string name="address_qualified">Qualified name</string>
+    <string name="address_qualified_v6">Qualified IPv6</string>
     <string name="address_own">Address inside its own network</string>
     <string name="tap_to_copy">Tap an address to copy it.</string>
     <string name="copied">Copied</string>
 
     <string name="collision_title">Address collision</string>
-    <string name="collision_other_wins">%1$s is used by this device and by %2$s. Right now it reaches %2$s, so you can\'t reach %3$s there.</string>
-    <string name="collision_this_wins">%1$s is used by this device and by %2$s. Right now it reaches %3$s, so you can\'t reach the other one there.</string>
-    <string name="collision_choices">Use Qualified: reach %1$s as %2$s instead. The shared address then goes to the other device.\n\nIgnore: change nothing and stop warning about this device.</string>
+    <string name="collision_other_wins">%1$s is used by this device and by %2$s. Right now it reaches %2$s, not %3$s.</string>
+    <string name="collision_this_wins">%1$s is used by this device and by %2$s. Right now it reaches %3$s, not the other one.</string>
+    <string name="collision_choices">%1$s always works as %2$s.\n\nUse Qualified: use only that name for it, and leave the shared address to the other device.\n\nIgnore: change nothing and stop warning about this device.</string>
     <string name="collision_device">%1$s (%2$s)</string>
     <string name="use_qualified">Use Qualified</string>
     <string name="ignore">Ignore</string>
-    <string name="decided_qualified">You chose to reach this device by its Qualified name because its address collides with another device\'s.</string>
+    <string name="decided_qualified">You chose to use only this device\'s Qualified name, and left its address to the device it collides with.</string>
     <string name="decided_ignore">You chose to ignore this device\'s address collision.</string>
     <string name="undo_decision">Undo</string>
 
@@ -105,4 +105,10 @@
     <string name="connection_check_help">Leave meshmux on, open a website in your browser, then come back here. The numbers at the bottom update by themselves. Nothing here names your accounts or devices.</string>
     <string name="copy">Copy</string>
     <string name="share">Share</string>
+
+    <string name="login_code">Your login code: %1$s</string>
+    <string name="notification_login_code">Your code: %1$s. Tap to open the login page.</string>
+    <string name="login_no_page">Couldn\'t get a login page. Check your internet connection and try again.</string>
+    <string name="devices_show">Show devices</string>
+    <string name="devices_hide">Hide devices</string>
 </resources>

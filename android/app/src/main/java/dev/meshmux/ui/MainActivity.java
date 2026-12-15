@@ -14,6 +14,7 @@ import android.view.View;
 import android.widget.TextView;
 
 import androidx.activity.EdgeToEdge;
+import androidx.annotation.NonNull;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -44,7 +45,13 @@ import dev.meshmux.service.SystemVpn;
 
 /** The profile list. Also decides when the VPN service runs: whenever any profile isn't Off. */
 public final class MainActivity extends AppCompatActivity implements ProfileAdapter.Callbacks {
+    /** Profile id to log in to right away. */
+    public static final String EXTRA_LOGIN = "login";
     private static final long POLL_MS = 2000;
+    private static final long LOGIN_PAGE_TIMEOUT_MS = 20_000;
+
+    /** The profile whose login page is on its way, or null. */
+    private String loggingIn;
 
     private Repository repo;
     private ProfileAdapter adapter;
@@ -167,7 +174,7 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
             updateExit();
             updateBlocked();
         });
-        repo.loginUrls().observe(this, adapter::setLoginUrls);
+        repo.loginPage().observe(this, this::openLoginPage);
         repo.error().observe(this, e -> {
             errorBanner.setText(e);
             errorBanner.setVisibility(e == null ? View.GONE : View.VISIBLE);
@@ -177,6 +184,12 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
         }
+    }
+
+    @Override
+    protected void onPostCreate(Bundle savedInstanceState) {
+        super.onPostCreate(savedInstanceState);
+        if (savedInstanceState == null) onNewIntent(getIntent());
     }
 
     @Override
@@ -351,11 +364,35 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
     }
 
     @Override
-    public void onLogin(Profile p, String url) {
-        Runnable open = () -> Browser.openLogin(this, url);
+    public void onLogin(Profile p) {
         updateBlocked();
-        if (blocked) showBlockedHelp(open);
-        else open.run();
+        if (blocked) showBlockedHelp(() -> startLogin(p.id));
+        else startLogin(p.id);
+    }
+
+    private void startLogin(String id) {
+        loggingIn = id;
+        repo.login(id);
+        handler.postDelayed(() -> {
+            if (!id.equals(loggingIn)) return;
+            loggingIn = null;
+            repo.postError(getString(R.string.login_no_page));
+        }, LOGIN_PAGE_TIMEOUT_MS);
+    }
+
+    private void openLoginPage(Repository.LoginPage page) {
+        if (page == null || !page.take() || !page.profile.equals(loggingIn)) return;
+        loggingIn = null;
+        Browser.openLogin(this, page.url, page.code);
+    }
+
+    /** From the login notification. */
+    @Override
+    protected void onNewIntent(@NonNull Intent intent) {
+        super.onNewIntent(intent);
+        String id = intent.getStringExtra(EXTRA_LOGIN);
+        Profile p = id == null ? null : repo.find(id);
+        if (p != null) onLogin(p);
     }
 
     @Override

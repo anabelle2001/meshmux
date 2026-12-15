@@ -24,7 +24,7 @@ typedef void (*mmgo_packet_fn)(uint64_t handle, const uint8_t *packet, size_t le
 /*
  * Something changed. `json` is a NUL-terminated UTF-8 object, one of:
  *   {"type":"state","state":"starting"|"needs_login"|"connected"|"stopped"|"error","error":"..."}
- *   {"type":"login_url","url":"https://..."}
+ *   {"type":"login_url","url":"https://...","code":"ABCD-EFGH","requested":true|false}
  *   {"type":"network","network":{
  *       "self_v4":"100.x.y.z"|null, "self_v6":"fd7a:..."|null,
  *       "domain":"netbird.cloud"|"tail1234.ts.net"|null,
@@ -34,6 +34,10 @@ typedef void (*mmgo_packet_fn)(uint64_t handle, const uint8_t *packet, size_t le
  *       "exit_nodes":[{"id":"...","name":"...","peers":["gw.netbird.cloud", ...]}, ...]}}
  * "online" is null when the client can't tell. An exit node's "id" is what
  * mmgo_set_exit_node takes; "peers" are the devices behind it.
+ * In "login_url", "code" is what the page asks the user to compare (left out if
+ * the network doesn't use codes), and "requested" tells whether this answers
+ * mmgo_login. An empty "url" means the last page is used up or expired; a new
+ * one comes only after mmgo_login.
  * "network" is sent whenever any of those fields change, and again after a
  * restart. "error" can be final (the client gave up) or be followed by other
  * states; mmgo_stop then mmgo_start retries either way.
@@ -72,6 +76,12 @@ void mmgo_free(uint64_t handle);
 
 /* Sends a packet from this device into the overlay network. Never blocks for long; drops when congested. */
 void mmgo_send(uint64_t handle, const uint8_t *packet, size_t len);
+
+/* Call when the user wants to log in now. A "login_url" event with
+ * "requested":true follows, with a page that is still good: login codes work
+ * only once, so a page that was opened before and abandoned is replaced.
+ * Starts the client if it isn't running. */
+int mmgo_login(uint64_t handle);
 
 /* Chooses the exit node by "id" from the "network" event; NULL or "" for none.
  * May be called at any time, also before mmgo_start or before the exit node

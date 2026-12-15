@@ -64,9 +64,10 @@ struct Device {
     /// Its addresses inside its own network, whether or not they work here.
     network_v4: Option<Ipv4Addr>,
     network_v6: Option<Ipv6Addr>,
-    /// Name it has, or would have, as a Qualified device.
+    /// Works in every mode but Off.
     qualified_name: String,
-    /// Whether it is reached as Qualified, by mode or by override.
+    qualified_v6: Option<Ipv6Addr>,
+    /// Whether that is the only way to reach it, by mode or by override.
     qualified: bool,
     #[serde(rename = "override")]
     decision: Option<PeerOverride>,
@@ -79,6 +80,8 @@ struct ProfileStatus {
     state: String,
     address: Option<IpAddr>,
     login_url: Option<String>,
+    /// What the login page asks to compare, if the network uses codes.
+    login_code: Option<String>,
     error: Option<String>,
     peers: usize,
     devices: Vec<Device>,
@@ -93,6 +96,8 @@ pub type BackendFactory =
 
 pub trait StartableBackend: Backend {
     fn start(&self) -> Result<(), String>;
+    /// See [`GoBackend::login`].
+    fn login(&self) -> Result<(), String>;
     fn logout(&self) -> Result<(), String>;
     /// See [`GoBackend::set_exit_node`].
     fn set_exit_node(&self, id: &str) -> Result<(), String>;
@@ -101,6 +106,9 @@ pub trait StartableBackend: Backend {
 impl StartableBackend for GoBackend {
     fn start(&self) -> Result<(), String> {
         GoBackend::start(self)
+    }
+    fn login(&self) -> Result<(), String> {
+        GoBackend::login(self)
     }
     fn logout(&self) -> Result<(), String> {
         GoBackend::logout(self)
@@ -288,6 +296,7 @@ impl Controller {
             st.error = error.clone();
             if state == "connected" {
                 st.login_url = None;
+                st.login_code = None;
             }
         }
         let mut event = json!({ "type": "state", "state": state });
@@ -310,9 +319,13 @@ impl Controller {
                     st.error = event["error"].as_str().map(Into::into);
                     if st.state == "connected" {
                         st.login_url = None;
+                        st.login_code = None;
                     }
                 }
-                Some("login_url") => st.login_url = event["url"].as_str().map(Into::into),
+                Some("login_url") => {
+                    st.login_url = event["url"].as_str().filter(|u| !u.is_empty()).map(Into::into);
+                    st.login_code = event["code"].as_str().map(Into::into);
+                }
                 _ => {}
             }
         }
@@ -355,6 +368,23 @@ impl Controller {
             })
             .collect();
         self.runtime.set_upstream_dns(parsed);
+    }
+
+    /// The user wants to log in to a profile now. A `login_url` event with
+    /// `"requested": true` follows; open that page, not an earlier one.
+    pub fn login(&self, id: &str) -> Result<(), String> {
+        let backend = self.running.lock().unwrap().get(id).map(|r| r.backend.clone()).ok_or("the profile is off")?;
+        {
+            let mut status = self.status.lock().unwrap();
+            let Some(st) = status.get_mut(id) else { return Ok(()) };
+            if st.state == "connected" {
+                return Ok(());
+            }
+            // The old page may be used up; don't offer it any more.
+            st.login_url = None;
+            st.login_code = None;
+        }
+        backend.login()
     }
 
     pub fn logout(&self, id: &str) -> Result<(), String> {
@@ -452,6 +482,7 @@ fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer) -> Device {
         network_v4: peer.v4,
         network_v6: peer.v6,
         qualified_name,
+        qualified_v6: e.qualified_address(&p.id, peer),
         qualified,
         decision: p.overrides.get(&peer.name).copied(),
         collisions: e.collisions(&p.id, peer),
@@ -472,6 +503,9 @@ mod tests {
     impl StartableBackend for Fake {
         fn start(&self) -> Result<(), String> {
             self.started.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn login(&self) -> Result<(), String> {
             Ok(())
         }
         fn logout(&self) -> Result<(), String> {
@@ -540,8 +574,13 @@ mod tests {
         let (c, _, _, sinks) = controller();
         c.set_profiles(vec![spec("a", Mode::On, 1, json!({}))]).unwrap();
         let sink = sinks.lock().unwrap()[0].clone();
-        sink.backend_event("a", &json!({ "type": "login_url", "url": "https://login" }));
+        sink.backend_event("a", &json!({ "type": "login_url", "url": "https://login", "code": "AB-CD" }));
         assert_eq!(c.status()["profiles"][0]["login_url"], "https://login");
+        assert_eq!(c.status()["profiles"][0]["login_code"], "AB-CD");
+        c.login("a").unwrap();
+        assert!(c.status()["profiles"][0]["login_url"].is_null(), "that page may be used up");
+        sink.backend_event("a", &json!({ "type": "login_url", "url": "https://login2", "requested": true }));
+        assert_eq!(c.status()["profiles"][0]["login_url"], "https://login2");
         sink.backend_event("a", &json!({ "type": "state", "state": "connected" }));
         assert!(c.status()["profiles"][0]["login_url"].is_null());
     }
@@ -564,6 +603,7 @@ mod tests {
         two_networks_on(&c);
         let dev = c.status()["profiles"][1]["devices"][0].clone();
         assert_eq!((dev["dns"].as_str(), dev["v4"].as_str()), (Some("b-nas.netbird.cloud"), Some("100.108.0.2")));
+        assert_eq!(dev["qualified_v6"], "fd00:1:2:2::646c:2", "works next to its own address");
         assert_eq!(dev["collisions"][0]["profile"], "a");
         assert_eq!(dev["collisions"][0]["peer"], "a-nas.netbird.cloud");
         assert_eq!(dev["collisions"][0]["other_wins"], true);

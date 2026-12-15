@@ -40,6 +40,11 @@ filled in by the core. An optional `overrides` object maps device ids (from
 `{ "profile": "a1", "node": "<id from exit_nodes>" }`, or null for none. Kept
 while the profile is off or disconnected.
 
+## `login(handle, id)`
+
+Call when the user wants to log in. A `login_url` event with `"requested": true`
+follows; open that page. Earlier pages may hold a code that was already used.
+
 ## `forget(handle, id)`
 
 Logs out and deletes the profile's state directory in the background. Call it
@@ -50,7 +55,7 @@ before removing the profile.
 ```json
 { "type": "vpn_config_changed" }
 { "type": "profile", "id": "a1", "event": { "type": "state", "state": "needs_login" } }
-{ "type": "profile", "id": "a1", "event": { "type": "login_url", "url": "https://..." } }
+{ "type": "profile", "id": "a1", "event": { "type": "login_url", "url": "https://...", "code": "AB-CD", "requested": false } }
 { "type": "profile", "id": "a1", "event": { "type": "state", "state": "error", "error": "..." } }
 { "type": "conflicts_changed" }
 ```
@@ -80,12 +85,12 @@ new one is attached it stops reading the old one and closes it.
 
 ```json
 { "profiles": [ { "id": "a1", "state": "connected", "address": "fd12:3456:789a:1::646c:7dd7",
-                  "login_url": null, "error": null, "peers": 4,
+                  "login_url": null, "login_code": null, "error": null, "peers": 4,
                   "exit_nodes": [ { "id": "gw", "name": "gw", "peers": [ "nas.netbird.cloud" ] } ],
                   "devices": [ { "id": "nas.netbird.cloud", "name": "nas", "online": true,
                                  "dns": "nas.netbird.cloud", "v4": "100.64.0.5", "v6": null,
                                  "network_v4": "100.64.0.5", "network_v6": null,
-                                 "qualified": false, "qualified_name": "nas.work.netbird6",
+                                 "qualified": false, "qualified_name": "nas.work.netbird6", "qualified_v6": "fd12:3456:789a:1::6440:5",
                                  "override": null,
                                  "collisions": [ { "profile": "c3", "peer": "pc.netbird.cloud",
                                                    "addrs": [ "100.64.0.5" ], "other_wins": false } ] } ] } ],
@@ -94,7 +99,7 @@ new one is attached it stops reading the old one and closes it.
 ```
 
 `dns`, `v4` and `v6` are what works from this device; `network_*` is what the
-device has inside its own network. `online` is null when the network can't
+device has inside its own network. `qualified_*` work in every mode but Off. `online` is null when the network can't
 tell. `exit_node` is null when none is chosen; `active` means internet traffic
 is being sent into that network.
 

@@ -92,6 +92,32 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/row_qualified"
+        style="@style/SheetRow">
+
+        <TextView
+            style="@style/SheetRow.Label"
+            android:text="@string/address_qualified" />
+
+        <TextView
+            android:id="@+id/qualified"
+            style="@style/SheetRow.Value" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/row_qualified_v6"
+        style="@style/SheetRow">
+
+        <TextView
+            style="@style/SheetRow.Label"
+            android:text="@string/address_qualified_v6" />
+
+        <TextView
+            android:id="@+id/qualified_v6"
+            style="@style/SheetRow.Value" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/row_own"
         style="@style/SheetRow">
 

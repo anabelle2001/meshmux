@@ -9,6 +9,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.core.view.ViewCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.button.MaterialButton;
@@ -16,10 +17,8 @@ import com.google.android.material.button.MaterialButtonToggleGroup;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import dev.meshmux.R;
@@ -34,7 +33,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
 
         void onEdit(Profile p);
 
-        void onLogin(Profile p, String url);
+        void onLogin(Profile p);
 
         void onDevice(Profile p, CoreStatus.Device d);
 
@@ -44,7 +43,6 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     private final Callbacks callbacks;
     private List<Profile> profiles = new ArrayList<>();
     private CoreStatus status = CoreStatus.EMPTY;
-    private Map<String, String> loginUrls = new HashMap<>();
     private final Set<String> expanded = new HashSet<>(); // profiles whose peer list is shown
     private boolean enabled = true;
     private int dragFrom = -1, dragTo = -1;
@@ -66,11 +64,6 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
 
     void setStatus(CoreStatus s) {
         status = s == null ? CoreStatus.EMPTY : s;
-        if (dragFrom < 0) notifyItemRangeChanged(0, profiles.size());
-    }
-
-    void setLoginUrls(Map<String, String> urls) {
-        loginUrls = urls;
         if (dragFrom < 0) notifyItemRangeChanged(0, profiles.size());
     }
 
@@ -109,6 +102,9 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     final class Holder extends RecyclerView.ViewHolder {
         final TextView name, subtitle, statusText;
         final LinearLayout devices;
+        final View devicesHeader, devicesDivider;
+        final TextView devicesTitle;
+        final ImageView devicesArrow;
         final MaterialButtonToggleGroup mode;
         final MaterialButton login, up, down;
         boolean binding;
@@ -120,6 +116,10 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             subtitle = v.findViewById(R.id.subtitle);
             statusText = v.findViewById(R.id.status);
             devices = v.findViewById(R.id.devices);
+            devicesHeader = v.findViewById(R.id.devices_header);
+            devicesDivider = v.findViewById(R.id.devices_divider);
+            devicesTitle = v.findViewById(R.id.devices_title);
+            devicesArrow = v.findViewById(R.id.devices_arrow);
             mode = v.findViewById(R.id.mode);
             login = v.findViewById(R.id.login);
             up = v.findViewById(R.id.move_up);
@@ -158,20 +158,25 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             boolean hasPeers = enabled && s != null && "connected".equals(s.state) && !s.devices.isEmpty()
                     && !Profile.MODE_OFF.equals(p.mode);
             boolean open = hasPeers && expanded.contains(p.id);
-            String text = describe(c, p, s);
-            statusText.setText(hasPeers ? c.getString(open ? R.string.peers_hide : R.string.peers_show, text) : text);
-            statusText.setOnClickListener(!hasPeers ? null : x -> {
-                if (!expanded.remove(p.id)) expanded.add(p.id);
-                notifyItemChanged(getBindingAdapterPosition());
-            });
-            statusText.setClickable(hasPeers); // otherwise taps fall through to the card
+            statusText.setText(describe(c, p, s));
+            devicesHeader.setVisibility(hasPeers ? View.VISIBLE : View.GONE);
+            devicesDivider.setVisibility(hasPeers ? View.VISIBLE : View.GONE);
+            if (hasPeers) {
+                int online = 0;
+                for (CoreStatus.Device d : s.devices) if (Boolean.TRUE.equals(d.online)) online++;
+                devicesTitle.setText(c.getResources().getQuantityString(R.plurals.devices, s.devices.size(), s.devices.size(), online));
+                devicesArrow.setImageResource(open ? R.drawable.ic_arrow_up : R.drawable.ic_arrow_down);
+                ViewCompat.setStateDescription(devicesHeader, c.getString(open ? R.string.devices_hide : R.string.devices_show));
+                devicesHeader.setOnClickListener(x -> {
+                    if (!expanded.remove(p.id)) expanded.add(p.id);
+                    notifyItemChanged(getBindingAdapterPosition());
+                });
+            }
             devices.setVisibility(open ? View.VISIBLE : View.GONE);
             bindDevices(p, open ? s.devices : Collections.emptyList());
-            String url = loginUrls.get(p.id);
-            if (url == null && s != null) url = s.loginUrl;
-            final String loginUrl = url;
-            login.setVisibility(enabled && loginUrl != null && !Profile.MODE_OFF.equals(p.mode) ? View.VISIBLE : View.GONE);
-            login.setOnClickListener(x -> callbacks.onLogin(p, loginUrl));
+            login.setVisibility(enabled && s != null && "needs_login".equals(s.state)
+                    && !Profile.MODE_OFF.equals(p.mode) ? View.VISIBLE : View.GONE);
+            login.setOnClickListener(x -> callbacks.onLogin(p));
             binding = false;
         }
 
@@ -215,9 +220,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         if (s == null) return c.getString(R.string.state_not_running);
         StringBuilder sb = new StringBuilder(s.state == null ? "?" : s.state.replace('_', ' '));
         if (s.address != null) sb.append(" · ").append(s.address);
-        if ("connected".equals(s.state)) {
-            sb.append(" · ").append(c.getResources().getQuantityString(R.plurals.peers, s.peers, s.peers));
-        }
+        if (s.loginCode != null) sb.append("\n").append(c.getString(R.string.login_code, s.loginCode));
         if (s.error != null) sb.append("\n").append(s.error);
         return sb.toString();
     }

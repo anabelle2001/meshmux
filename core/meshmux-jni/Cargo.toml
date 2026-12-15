@@ -9,6 +9,7 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+libc = "0.2"
 meshmux = { path = "../meshmux", features = ["serde"] }
 meshmux-host = { path = "../meshmux-host" }
 serde = { version = "1", features = ["derive"] }

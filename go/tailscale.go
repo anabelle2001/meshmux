@@ -44,6 +44,30 @@ func (b *tsBackend) poke() {
 	}
 }
 
+// login asks for the login page again. Tailscale's pages can be reopened, so
+// it may be the same one. The answer arrives on the bus or in the status.
+func (b *tsBackend) login() error {
+	if err := b.start(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	srv := b.srv
+	b.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		lc, err := srv.LocalClient()
+		if err == nil {
+			err = lc.StartLoginInteractive(ctx)
+		}
+		if err != nil {
+			b.inst.logf("login: %v", err)
+		}
+		b.poke()
+	}()
+	return nil
+}
+
 func (b *tsBackend) newServer(withTUN bool) *tsnet.Server {
 	i := b.inst
 	srv := &tsnet.Server{
@@ -141,7 +165,7 @@ func (b *tsBackend) run(ctx context.Context, srv *tsnet.Server, done chan struct
 			}
 		}
 		if n.BrowseToURL != nil {
-			i.loginURL(*n.BrowseToURL)
+			i.loginURL(*n.BrowseToURL, "")
 		}
 		if n.State != nil || n.LoginFinished != nil || n.SelfChange != nil ||
 			n.PeersChanged != nil || n.PeersRemoved != nil || n.PeerChangedPatch != nil {
@@ -178,7 +202,7 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 			continue
 		}
 		if st.BackendState == ipn.NeedsLogin.String() && st.AuthURL != "" {
-			b.inst.loginURL(st.AuthURL)
+			b.inst.loginURL(st.AuthURL, "")
 		}
 		if st.BackendState != ipn.Running.String() {
 			continue

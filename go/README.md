@@ -220,6 +220,8 @@ the peers serve (domain routes and default/exit-node routes are left out),
 * If the device-flow URI arrives without the code embedded
   (`verification_uri` only), the user code is only logged; the header has no
   field for it.
+* NetBird only lets accounts with permission to manage devices remove one, so
+  for ordinary users the device stays listed as offline after `mmgo_logout`.
 * `mmgo_logout` returns 0 when the local identity is deleted even if the
   server could not be reached (logged); see the header comment.
 * Default routes are never in `prefixes`; they are offered as `exit_nodes`.

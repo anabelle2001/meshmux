@@ -127,6 +127,11 @@ func mmgo_logout(handle C.uint64_t) C.int {
 	return result(withInstance(uint64(handle), (*instance).logout))
 }
 
+//export mmgo_login
+func mmgo_login(handle C.uint64_t) C.int {
+	return result(withInstance(uint64(handle), (*instance).login))
+}
+
 //export mmgo_set_exit_node
 func mmgo_set_exit_node(handle C.uint64_t, id *C.char) C.int {
 	want := ""

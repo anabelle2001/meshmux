@@ -27,6 +27,8 @@ pub struct App {
     exit_node: Option<ExitChoice>,
     /// Recent notable events, newest last.
     pub log: VecDeque<String>,
+    /// A page the user asked for, for the TUI to open.
+    pub login_page: Option<String>,
 }
 
 impl App {
@@ -61,6 +63,7 @@ impl App {
             dns_domains: Vec::new(),
             exit_node: None,
             log: VecDeque::new(),
+            login_page: None,
         };
         app.note(format!("TUN {ifname} up; DNS {}; upstream {:?}", dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "), upstream));
         app.apply_profiles();
@@ -139,7 +142,15 @@ impl App {
                     let name = self.name_of(event["id"].as_str().unwrap_or(""));
                     let e = &event["event"];
                     match e["type"].as_str() {
-                        Some("login_url") => self.note(format!("{name}: log in at {}", e["url"].as_str().unwrap_or("?"))),
+                        Some("login_url") if e["url"] == "" => self.note(format!("{name}: login not finished; log in again to get a new page")),
+                        Some("login_url") => {
+                            let url = e["url"].as_str().unwrap_or("?");
+                            let code = e["code"].as_str().map(|c| format!(" (code {c})")).unwrap_or_default();
+                            self.note(format!("{name}: log in at {url}{code}"));
+                            if e["requested"] == true {
+                                self.login_page = Some(url.to_string());
+                            }
+                        }
                         Some("state") => {
                             let mut msg = format!("{name}: {}", e["state"].as_str().unwrap_or("?"));
                             if let Some(err) = e["error"].as_str() {
@@ -163,6 +174,10 @@ impl App {
     pub fn handle(&mut self, req: &Request) -> Result<Value, String> {
         if let Request::Status = req {
             return Ok(self.status());
+        }
+        if let Request::Login { profile } = req {
+            let id = self.store.config.profiles[control::index(&self.store, profile)?].id.clone();
+            return self.controller.login(&id).map(|_| json!("getting a login page"));
         }
         let removed = match req {
             Request::Remove { profile } => Some(self.store.config.profiles[control::index(&self.store, profile)?].id.clone()),

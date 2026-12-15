@@ -31,6 +31,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         if crate::stopping() {
             return Ok(());
         }
+        if let Some(url) = app.login_page.take() {
+            let ok = std::process::Command::new("xdg-open").arg(&url).spawn().is_ok();
+            app.note(if ok { format!("opened {url}") } else { format!("open this to log in: {url}") });
+        }
         let status = app.status();
         terminal.draw(|f| draw(f, app, &status, &mut table))?;
         if !event::poll(Duration::from_millis(250))? {
@@ -54,11 +58,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             KeyCode::Char('J') => table.select(Some(app.move_profile(sel, 1))),
             KeyCode::Char('u') => app.request(Request::Enable { on: !app.store.config.enabled }),
             KeyCode::Char('e') => app.request(next_exit_node(&status)),
-            KeyCode::Char('l') => {
-                if let Some(url) = status["profiles"][sel]["login_url"].as_str() {
-                    let ok = std::process::Command::new("xdg-open").arg(url).spawn().is_ok();
-                    app.note(if ok { format!("opened {url}") } else { format!("open this to log in: {url}") });
-                }
+            KeyCode::Char('l') if ["needs_login", "error"].contains(&show::text(&status["profiles"][sel]["state"])) => {
+                let profile = app.store.config.profiles[sel].id.clone();
+                app.request(Request::Login { profile });
             }
             _ => {}
         }
@@ -167,7 +169,7 @@ fn draw(f: &mut Frame, app: &App, status: &Value, table: &mut TableState) {
             p.kind.qualified_suffix()
         )));
         if let Some(url) = s["login_url"].as_str() {
-            lines.push(Line::from(vec![Span::styled("Log in: ", Style::new().yellow().bold()), Span::raw(url.to_string())]));
+            lines.push(Line::from(vec![Span::styled("Log in: ", Style::new().yellow().bold()), Span::raw(format!("{url}  {}", show::code(s)))]));
         }
         if let Some(err) = s["error"].as_str() {
             lines.push(Line::from(Span::styled(format!("Error: {err}"), Style::new().red())));

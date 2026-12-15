@@ -17,21 +17,24 @@ import dev.meshmux.R;
  * Opens login pages. Each login gets its own throwaway browser session where the browser supports
  * it; otherwise a second profile would silently sign in to the account the first one used.
  */
-public final class Browser {
+final class Browser {
     private Browser() {}
 
-    static void openLogin(Context c, String url) {
+    /** @param code what the page asks to compare, or empty */
+    static void openLogin(Context c, String url, String code) {
         boolean separate = supportsSeparateSession(c);
         try {
             c.startActivity(loginIntent(c, url));
-            if (!separate) Toast.makeText(c, R.string.login_shared_session, Toast.LENGTH_LONG).show();
+            String hint = code.isEmpty() ? "" : c.getString(R.string.login_code, code);
+            if (!separate) hint += (hint.isEmpty() ? "" : "\n") + c.getString(R.string.login_shared_session);
+            if (!hint.isEmpty()) Toast.makeText(c, hint, Toast.LENGTH_LONG).show();
         } catch (ActivityNotFoundException e) {
             Toast.makeText(c, url, Toast.LENGTH_LONG).show();
         }
     }
 
     /** Browsers without Custom Tabs ignore the extras and open a normal tab. */
-    public static Intent loginIntent(Context c, String url) {
+    private static Intent loginIntent(Context c, String url) {
         CustomTabsIntent tab = new CustomTabsIntent.Builder()
                 .setEphemeralBrowsingEnabled(supportsSeparateSession(c))
                 .build();

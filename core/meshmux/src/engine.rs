@@ -101,7 +101,8 @@ impl Profile {
         self.config.overrides.get(&peer.name).copied()
     }
 
-    /// Whether a peer is reached through its Qualified address.
+    /// Whether a peer is reached only through its Qualified address. (It also
+    /// has one otherwise, next to its own.)
     fn is_qualified(&self, peer: &Peer) -> bool {
         match self.config.mode {
             Mode::Off => false,
@@ -246,16 +247,16 @@ impl Engine {
                 }
                 if let Some((slot, peer_v4)) = self.plan.split(dst) {
                     let p = self.profiles.iter().find(|p| p.config.slot == slot)?;
-                    let reachable = match p.config.mode {
-                        Mode::Off => false,
-                        Mode::Qualified => true,
-                        Mode::On => p.net.peers.iter().any(|peer| peer.v4 == Some(peer_v4) && p.is_qualified(peer)),
-                    };
-                    if !reachable {
+                    if !p.active() {
                         return None;
                     }
                     let me = p.net.self_v4?;
                     let out = siit::v6_to_v4(pkt, me, peer_v4, Some(self.mtu - 40))?;
+                    if let IpAddr::V6(src) = info.src {
+                        if p.config.mode == Mode::On {
+                            self.snat.translated(&p.config.id, &out, src);
+                        }
+                    }
                     return Some(Action::ToNetwork { profile: p.config.id.clone(), packet: out });
                 }
                 if self.plan.prefix().contains(info.dst) {
@@ -282,9 +283,13 @@ impl Engine {
         let p = self.profiles.iter().find(|p| p.config.id == id)?;
         let info = packet::parse(pkt)?;
         let from_internet = self.exit.as_deref() == Some(id) && !p.knows(info.src);
+        let mut reply_to = None;
         let translate = match p.config.mode {
             Mode::Off => return None,
-            Mode::On => p.net.peers.iter().any(|peer| peer.has_addr(info.src) && p.is_qualified(peer)),
+            Mode::On => {
+                reply_to = self.snat.qualified_reply(id, pkt);
+                reply_to.is_some() || p.net.peers.iter().any(|peer| peer.has_addr(info.src) && p.is_qualified(peer))
+            }
             Mode::Qualified => !from_internet,
         };
         match translate {
@@ -297,7 +302,7 @@ impl Engine {
                 let out = siit::v4_to_v6(
                     pkt,
                     self.plan.synthesize(slot, src),
-                    self.plan.synthesize(slot, dst),
+                    reply_to.unwrap_or_else(|| self.plan.synthesize(slot, dst)),
                     Some(self.mtu - 60),
                 )?;
                 Some(Action::ToTun(out))
@@ -334,7 +339,7 @@ impl Engine {
                 return Some(Answer::Addrs(Vec::new()));
             }
             let Some(host) = name.strip_suffix(&format!(".{zone}")) else { continue };
-            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer) == host && p.is_qualified(peer));
+            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer) == host);
             return Some(match peer.and_then(|peer| peer.v4) {
                 Some(v4) => Answer::Addrs(vec![IpAddr::V6(self.plan.synthesize(p.config.slot, v4))]),
                 None => Answer::NxDomain,
@@ -424,8 +429,7 @@ impl Engine {
         }
         let exit = self.exit_profile();
         for p in self.profiles.iter().filter(|p| p.active()) {
-            let qualified = p.config.mode == Mode::Qualified || p.net.peers.iter().any(|peer| p.is_qualified(peer));
-            if let Some(v4) = p.net.self_v4.filter(|_| qualified) {
+            if let Some(v4) = p.net.self_v4 {
                 let addr = IpAddr::V6(self.plan.synthesize(p.config.slot, v4));
                 addresses.push(InterfaceAddress { addr, prefix_len: 64 });
             }
@@ -691,7 +695,7 @@ mod tests {
     fn vpn_config_lists_addresses_and_routes() {
         let cfg = engine([Mode::Qualified, Mode::Off, Mode::On]).vpn_config();
         let addrs: Vec<String> = cfg.addresses.iter().map(|a| format!("{}/{}", a.addr, a.prefix_len)).collect();
-        assert_eq!(addrs, ["fd12:3456:789a::1/64", "fd12:3456:789a:1::646c:1/64", "100.90.0.1/32"]);
+        assert_eq!(addrs, ["fd12:3456:789a::1/64", "fd12:3456:789a:1::646c:1/64", "fd12:3456:789a:3::645a:1/64", "100.90.0.1/32"]);
         let routes: Vec<String> = cfg.routes.iter().map(|r| r.to_string()).collect();
         assert_eq!(routes, ["fd12:3456:789a::/48", "2000::/128", "100.64.0.0/10"]);
         assert_eq!(cfg.dns_servers, vec!["fd12:3456:789a::53".parse::<IpAddr>().unwrap()]);
@@ -739,10 +743,47 @@ mod tests {
         let Some(Action::ToTun(back)) = e.handle_network_packet("a", &ping_v4(laptop, me, 0)) else { panic!() };
         assert_eq!(packet::parse(&back).unwrap().src, IpAddr::V6(q));
         assert!(e.vpn_config().addresses.iter().any(|a| a.addr == IpAddr::V6(e.plan().synthesize(1, me))));
-        // Other devices of the profile aren't exposed that way.
-        let other = e.plan().synthesize(1, "100.108.0.77".parse().unwrap());
-        assert_eq!(e.handle_tun_packet(&tcp_syn_v6(e.plan().host_address(), other)), None);
         assert!(!e.conflicts().iter().any(|c| matches!(c.reason, ConflictReason::PeerAddresses { .. })));
+    }
+
+    #[test]
+    fn qualified_names_work_in_on_mode_too() {
+        let e = engine([Mode::On, Mode::On, Mode::Off]);
+        let (me, laptop): (Ipv4Addr, Ipv4Addr) = ("100.108.0.9".parse().unwrap(), "100.108.0.2".parse().unwrap());
+        // "b" loses the shared address, but its laptop still has its own name.
+        let q = e.plan().synthesize(2, laptop);
+        assert_eq!(answers(ask(&e, "laptop.home.netbird6", TYPE_AAAA)).1, vec![IpAddr::V6(q)]);
+        assert_eq!(answers(ask(&e, "laptop.netbird.cloud", TYPE_A)).1, vec![IpAddr::V4(laptop)]);
+        let host = e.plan().host_address(); // whichever address the OS picks
+        let syn = tcp_syn_v6(host, q);
+        let Some(Action::ToNetwork { profile, packet: out }) = e.handle_tun_packet(&syn) else { panic!() };
+        assert_eq!(profile, "b");
+
+        // The answer goes back to the Qualified address...
+        let reply = swap_direction(&out);
+        let Some(Action::ToTun(back)) = e.handle_network_packet("b", &reply) else { panic!() };
+        let info = packet::parse(&back).unwrap();
+        assert_eq!((info.src, info.dst), (IpAddr::V6(q), IpAddr::V6(host)));
+        // ...while what the laptop sends by itself arrives unchanged.
+        let ping = ping_v4(laptop, me, 8);
+        assert_eq!(e.handle_network_packet("b", &ping), Some(Action::ToTun(ping)));
+        // The same ports used natively afterwards are native again.
+        let Some(Action::ToNetwork { .. }) = e.handle_tun_packet(&out) else { panic!() };
+        let e2 = engine([Mode::On, Mode::Off, Mode::Off]);
+        let q = e2.plan().synthesize(1, laptop);
+        let Some(Action::ToNetwork { packet: out, .. }) = e2.handle_tun_packet(&tcp_syn_v6(host, q)) else { panic!() };
+        e2.handle_tun_packet(&out);
+        assert_eq!(e2.handle_network_packet("a", &swap_direction(&out)), Some(Action::ToTun(swap_direction(&out))));
+    }
+
+    /// The IPv4 TCP packet going the other way: addresses and ports swapped.
+    fn swap_direction(pkt: &[u8]) -> Vec<u8> {
+        let mut out = pkt.to_vec();
+        out[12..16].copy_from_slice(&pkt[16..20]);
+        out[16..20].copy_from_slice(&pkt[12..16]);
+        out[20..22].copy_from_slice(&pkt[22..24]);
+        out[22..24].copy_from_slice(&pkt[20..22]);
+        out
     }
 
     #[test]

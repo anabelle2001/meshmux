@@ -16,6 +16,8 @@ public final class CoreStatus {
 
     public static final class ProfileStatus {
         public final String id, state, address, loginUrl, error;
+        /** What the login page asks to compare, or null. */
+        public final String loginCode;
         public final int peers;
         public final List<Device> devices;
         public final List<ExitNode> exitNodes;
@@ -25,6 +27,7 @@ public final class CoreStatus {
             state = optStr(o, "state");
             address = optStr(o, "address");
             loginUrl = optStr(o, "login_url");
+            loginCode = optStr(o, "login_code");
             error = optStr(o, "error");
             peers = o.optInt("peers", 0);
             devices = list(o, "devices", Device::new);
@@ -64,7 +67,8 @@ public final class CoreStatus {
         public final String dns, v4, v6;
         /** Its addresses inside its own network. */
         public final String networkV4, networkV6;
-        public final String qualifiedName;
+        /** These work in every mode but Off. */
+        public final String qualifiedName, qualifiedV6;
         public final boolean qualified;
         /** {@link Profile#QUALIFIED_DEVICE}, {@link Profile#IGNORE_DEVICE} or null. */
         public final String override;
@@ -80,6 +84,7 @@ public final class CoreStatus {
             networkV4 = optStr(o, "network_v4");
             networkV6 = optStr(o, "network_v6");
             qualifiedName = optStr(o, "qualified_name");
+            qualifiedV6 = optStr(o, "qualified_v6");
             qualified = o.optBoolean("qualified");
             override = optStr(o, "override");
             collisions = list(o, "collisions", Collision::new);

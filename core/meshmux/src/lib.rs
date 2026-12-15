@@ -12,6 +12,7 @@
 //! * **On**: the network's own addresses and names, unchanged. Overlaps
 //!   between On profiles are resolved in list order and reported as
 //!   [`Conflict`]s.
+//!   The Qualified names and addresses below work as well.
 //! * **Qualified**: peers are reachable only through fully-qualified names
 //!   such as `laptop.work.netbird6`, which resolve (AAAA only) to IPv6
 //!   addresses in a /64 that belongs to that profile alone. Packets are
