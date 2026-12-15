@@ -55,6 +55,9 @@ public class ProfileStoreTest {
         Profile a = netbird(s, "a");
         a.mode = Profile.MODE_ON;
         a.overrides.put("nas.netbird.cloud", Profile.QUALIFIED_DEVICE);
+        assertNull("not known yet", a.copy().sso);
+        a.account = "alice@example.com";
+        a.sso = true;
         s.add(a);
         s.setEnabled(false);
         s.setExitNode(new ExitChoice(a.id, "gw", "Gateway"));
@@ -65,6 +68,9 @@ public class ProfileStoreTest {
         assertFalse("off means off, whatever the modes", s2.anyActive());
         assertEquals(Profile.MODE_ON, s2.find(a.id).mode);
         assertEquals("Gateway", s2.exitNode().name);
+        assertEquals("alice@example.com", s2.find(a.id).account);
+        assertTrue(s2.find(a.id).sso);
+        assertFalse("not the core's business", s2.toCoreJson().contains("alice"));
         assertEquals("qualified", new JSONArray(s2.toCoreJson()).getJSONObject(0).getJSONObject("overrides")
                 .getString("nas.netbird.cloud"));
         s2.remove(a.id);

@@ -31,6 +31,8 @@
         tools:targetApi="34">
 
         <activity android:name=".ui.ConnectionCheckActivity" android:exported="false" />
+        <activity android:name=".ui.LogsActivity" android:exported="false" />
+        <activity android:name=".ui.SettingsActivity" android:exported="false" />
 
         <activity
             android:name=".ui.MainActivity"

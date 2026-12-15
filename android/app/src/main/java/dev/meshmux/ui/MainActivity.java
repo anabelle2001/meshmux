@@ -8,17 +8,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.view.Menu;
 import android.view.View;
 import android.widget.TextView;
 
-import androidx.activity.EdgeToEdge;
 import androidx.annotation.NonNull;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.recyclerview.widget.ConcatAdapter;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -30,6 +28,7 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.materialswitch.MaterialSwitch;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -44,7 +43,7 @@ import dev.meshmux.service.MeshMuxVpnService;
 import dev.meshmux.service.SystemVpn;
 
 /** The profile list. Also decides when the VPN service runs: whenever any profile isn't Off. */
-public final class MainActivity extends AppCompatActivity implements ProfileAdapter.Callbacks {
+public final class MainActivity extends BaseActivity implements ProfileAdapter.Callbacks {
     /** Profile id to log in to right away. */
     public static final String EXTRA_LOGIN = "login";
     private static final long POLL_MS = 2000;
@@ -59,12 +58,16 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
     private View blockedBanner;
     private MaterialSwitch mainSwitch;
     private DeviceMenu deviceMenu;
+    private DnsCard dnsCard;
     /** "Block connections without VPN" is on and nothing carries the blocked traffic. */
     private boolean blocked;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private int polls;
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
+            if (polls++ % 3 == 0) repo.measureLatency(adapter.expanded());
+            dnsCard.update();
             repo.refreshStatus();
             updateBlocked();
             handler.postDelayed(this, POLL_MS);
@@ -91,36 +94,48 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
         repo = Repository.get(this);
 
-        nativeBanner = findViewById(R.id.native_banner);
-        errorBanner = findViewById(R.id.error_banner);
-        conflictBanner = findViewById(R.id.conflict_banner);
+        RecyclerView list = findViewById(R.id.profile_list);
+        list.setLayoutManager(new LinearLayoutManager(this));
+        View header = getLayoutInflater().inflate(R.layout.header_main, list, false);
+        nativeBanner = header.findViewById(R.id.native_banner);
+        errorBanner = header.findViewById(R.id.error_banner);
+        conflictBanner = header.findViewById(R.id.conflict_banner);
         emptyText = findViewById(R.id.empty_text);
-        exitText = findViewById(R.id.exit_text);
-        blockedBanner = findViewById(R.id.blocked_banner);
-        blockedText = findViewById(R.id.blocked_text);
+        exitText = header.findViewById(R.id.exit_text);
+        blockedBanner = header.findViewById(R.id.blocked_banner);
+        blockedText = header.findViewById(R.id.blocked_text);
         mainSwitch = findViewById(R.id.main_switch);
         deviceMenu = new DeviceMenu(this, repo);
-        findViewById(R.id.exit_row).setOnClickListener(v -> chooseExitNode());
-        findViewById(R.id.blocked_fix).setOnClickListener(v -> showBlockedHelp(null));
+        dnsCard = new DnsCard(this, header.findViewById(R.id.dns_row));
+        header.findViewById(R.id.exit_row).setOnClickListener(v -> chooseExitNode());
+        header.findViewById(R.id.blocked_fix).setOnClickListener(v -> showBlockedHelp(null));
         mainSwitch.setOnClickListener(v -> {
             consentDeclined = false;
             repo.setEnabled(mainSwitch.isChecked());
         });
 
-        RecyclerView list = findViewById(R.id.profile_list);
-        list.setLayoutManager(new LinearLayoutManager(this));
         adapter = new ProfileAdapter(this);
-        list.setAdapter(adapter);
+        list.setAdapter(new ConcatAdapter(new HeaderAdapter(header), adapter));
         // Status refreshes every POLL_MS; without this every card fades each time.
         ((SimpleItemAnimator) list.getItemAnimator()).setSupportsChangeAnimations(false);
         new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0) {
+            @Override
+            public int getMovementFlags(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder vh) {
+                return vh instanceof ProfileAdapter.Holder ? super.getMovementFlags(rv, vh) : 0;
+            }
+
+            @Override
+            public boolean canDropOver(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder from,
+                    @NonNull RecyclerView.ViewHolder to) {
+                return to instanceof ProfileAdapter.Holder;
+            }
+
             @Override
             public boolean onMove(RecyclerView rv, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
                 adapter.moveVisual(from.getBindingAdapterPosition(), to.getBindingAdapterPosition());
@@ -161,12 +176,6 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
             syncService();
             updateBlocked();
         });
-        TextView privateDns = findViewById(R.id.private_dns_banner);
-        privateDns.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS)));
-        repo.privateDns().observe(this, provider -> {
-            privateDns.setVisibility(provider == null ? View.GONE : View.VISIBLE);
-            if (provider != null) privateDns.setText(getString(R.string.private_dns_text, provider));
-        });
         repo.exitNode().observe(this, x -> updateExit());
         repo.status().observe(this, s -> {
             adapter.setStatus(s);
@@ -194,11 +203,17 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
-        menu.add(R.string.connection_check).setOnMenuItemClickListener(i -> {
-            startActivity(new Intent(this, ConnectionCheckActivity.class));
+        addScreen(menu, R.string.settings, SettingsActivity.class);
+        addScreen(menu, R.string.logs, LogsActivity.class);
+        addScreen(menu, R.string.connection_check, ConnectionCheckActivity.class);
+        return true;
+    }
+
+    private void addScreen(Menu menu, int title, Class<?> screen) {
+        menu.add(title).setOnMenuItemClickListener(i -> {
+            startActivity(new Intent(this, screen));
             return true;
         });
-        return true;
     }
 
     @Override
@@ -212,6 +227,12 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
     protected void onStop() {
         handler.removeCallbacks(poll);
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        dnsCard.close();
+        super.onDestroy();
     }
 
     /** Starts the service if any profile is on (asking for VPN consent first), stops it if none is. */
@@ -402,6 +423,11 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     @Override
     public void onCollision(Profile p, CoreStatus.Device d) {
-        deviceMenu.showCollision(p, d);
+        deviceMenu.showCollision(p, d, null);
+    }
+
+    @Override
+    public void onExpanded(Profile p) {
+        repo.measureLatency(Collections.singleton(p.id));
     }
 }

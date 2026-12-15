@@ -12,7 +12,9 @@ import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -54,7 +56,6 @@ public final class Repository {
     private final MutableLiveData<Boolean> enabled = new MutableLiveData<>();
     private final MutableLiveData<ExitChoice> exitNode = new MutableLiveData<>();
     private String lastStatus; // core thread only
-    private final MutableLiveData<String> privateDns = new MutableLiveData<>(null);
     private final MutableLiveData<String> error = new MutableLiveData<>(null);
 
     private Repository(Context app) {
@@ -282,10 +283,44 @@ public final class Repository {
             String json = s.status();
             if (json != null && json.equals(lastStatus)) return; // polled often, rarely different
             lastStatus = json;
-            status.postValue(json == null ? CoreStatus.EMPTY : CoreStatus.parse(json));
+            CoreStatus parsed = json == null ? CoreStatus.EMPTY : CoreStatus.parse(json);
+            rememberAccounts(parsed);
+            status.postValue(parsed);
         } catch (JSONException | RuntimeException e) {
             Log.w(TAG, "status", e);
         }
+    }
+
+    /** Keeps who each network is signed in as, so it can be shown while it's off. */
+    private void rememberAccounts(CoreStatus s) {
+        synchronized (this) {
+            boolean changed = false;
+            for (Profile p : store.profiles()) {
+                CoreStatus.ProfileStatus st = s.get(p.id);
+                if (st == null || st.account == null) continue;
+                if (Objects.equals(p.account, st.account.name) && Objects.equals(p.sso, st.account.sso)) continue;
+                p.account = st.account.name;
+                p.sso = st.account.sso;
+                changed = true;
+            }
+            if (!changed) return;
+            try {
+                store.save();
+            } catch (IOException e) {
+                Log.e(TAG, "save", e);
+            }
+        }
+        profiles.postValue(snapshot());
+    }
+
+    /** Asks for fresh {@code latencyMs} values for these profiles' devices. */
+    public void measureLatency(Collection<String> ids) {
+        if (ids.isEmpty()) return;
+        List<String> copy = new ArrayList<>(ids);
+        coreThread.execute(() -> {
+            CoreSession s = session;
+            if (s != null) for (String id : copy) s.measureLatency(id);
+        });
     }
 
     // ---- errors and login URLs ----
@@ -337,15 +372,6 @@ public final class Repository {
             }
             refreshStatusNow();
         });
-    }
-
-    /** The provider named in Android's "Private DNS" setting while the service runs, or null. */
-    public LiveData<String> privateDns() {
-        return privateDns;
-    }
-
-    public void setPrivateDns(String provider) {
-        privateDns.postValue(provider);
     }
 
     private static void deleteRecursively(File f) {

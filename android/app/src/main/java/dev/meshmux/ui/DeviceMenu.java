@@ -3,6 +3,7 @@ package dev.meshmux.ui;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.os.Build;
 import android.view.View;
 import android.widget.ImageView;
@@ -38,12 +39,20 @@ final class DeviceMenu {
         return d.online == null ? R.string.online_unknown : d.online ? R.string.online : R.string.offline;
     }
 
+    /** Empty if not measured. */
+    static String latency(Context c, CoreStatus.Device d) {
+        if (d.latencyMs == null) return "";
+        return d.latencyMs < 1 ? c.getString(R.string.latency_below_1)
+                : c.getString(R.string.latency, Math.round(d.latencyMs));
+    }
+
     void show(Profile p, CoreStatus.Device d) {
         BottomSheetDialog sheet = new BottomSheetDialog(activity);
         sheet.setContentView(R.layout.sheet_device);
         this.<TextView>find(sheet, R.id.title).setText(d.name);
-        this.<TextView>find(sheet, R.id.subtitle).setText(
-                activity.getString(R.string.device_subtitle, activity.getString(onlineText(d)), p.displayName()));
+        String subtitle = activity.getString(R.string.device_subtitle, activity.getString(onlineText(d)), p.displayName());
+        if (d.latencyMs != null) subtitle = activity.getString(R.string.device_subtitle, subtitle, latency(activity, d));
+        this.<TextView>find(sheet, R.id.subtitle).setText(subtitle);
         this.<ImageView>find(sheet, R.id.online).setImageResource(onlineIcon(d));
 
         address(sheet, R.id.row_dns, R.id.dns, d.dns);
@@ -53,12 +62,8 @@ final class DeviceMenu {
         address(sheet, R.id.row_qualified_v6, R.id.qualified_v6, d.qualified ? null : d.qualifiedV6);
         address(sheet, R.id.row_own, R.id.own, !d.qualified ? null : d.networkV4 != null ? d.networkV4 : d.networkV6);
 
-        View warning = find(sheet, R.id.collision);
-        warning.setVisibility(d.needsDecision() ? View.VISIBLE : View.GONE);
-        warning.setOnClickListener(v -> {
-            sheet.dismiss();
-            showCollision(p, d);
-        });
+        warning(sheet, R.id.v4_collision, p, d, d.v4);
+        warning(sheet, R.id.v6_collision, p, d, d.v6);
 
         if (d.override != null && Profile.MODE_ON.equals(p.mode)) {
             TextView decision = find(sheet, R.id.decision);
@@ -94,10 +99,24 @@ final class DeviceMenu {
         }
     }
 
-    /** Explains which device the shared address reaches and offers both ways out. */
-    void showCollision(Profile p, CoreStatus.Device d) {
+    private void warning(BottomSheetDialog sheet, int id, Profile p, CoreStatus.Device d, String address) {
+        View v = find(sheet, id);
+        v.setVisibility(address != null && d.needsDecision(address) ? View.VISIBLE : View.GONE);
+        v.setOnClickListener(x -> {
+            sheet.dismiss();
+            showCollision(p, d, address);
+        });
+    }
+
+    /**
+     * Explains which device a shared address reaches and offers both ways out.
+     *
+     * @param only the address asked about, or null for all of them
+     */
+    void showCollision(Profile p, CoreStatus.Device d, String only) {
         StringBuilder text = new StringBuilder();
         for (CoreStatus.Collision c : d.collisions) {
+            if (only != null && !c.addresses.contains(only)) continue;
             Profile other = repo.find(c.profile);
             CoreStatus status = repo.status().getValue();
             CoreStatus.ProfileStatus ps = status == null ? null : status.get(c.profile);
@@ -106,7 +125,7 @@ final class DeviceMenu {
                     other == null ? c.profile : other.displayName());
             String thisName = activity.getString(R.string.collision_device, d.name, p.displayName());
             text.append(activity.getString(c.otherWins ? R.string.collision_other_wins : R.string.collision_this_wins,
-                    c.addresses.get(0), otherName, thisName)).append("\n\n");
+                    only != null ? only : String.join(", ", c.addresses), otherName, thisName)).append("\n\n");
         }
         text.append(activity.getString(R.string.collision_choices, d.name, d.qualifiedName));
         new MaterialAlertDialogBuilder(activity)

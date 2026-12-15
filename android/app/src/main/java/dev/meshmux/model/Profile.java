@@ -35,6 +35,10 @@ public final class Profile {
     // Tailscale
     public String controlUrl = "";
     public String authKey = "";
+    /** Who the network said this device belongs to when it last connected; null or "" if unknown. */
+    public String account;
+    /** Whether that was a browser login rather than a key. Null before the first connection. */
+    public Boolean sso;
     /** Per-device collision decisions: device id -> {@link #QUALIFIED_DEVICE} or {@link #IGNORE_DEVICE}. */
     public final Map<String, String> overrides = new TreeMap<>();
 
@@ -69,6 +73,8 @@ public final class Profile {
         o.put("control_url", controlUrl);
         o.put("auth_key", authKey);
         o.put("overrides", new JSONObject(overrides));
+        o.put("account", account); // null leaves it out
+        o.put("sso", sso);
         return o;
     }
 
@@ -85,6 +91,8 @@ public final class Profile {
         p.setupKey = o.optString("setup_key", "");
         p.controlUrl = o.optString("control_url", "");
         p.authKey = o.optString("auth_key", "");
+        p.account = o.has("account") ? o.getString("account") : null;
+        p.sso = o.has("sso") ? o.getBoolean("sso") : null;
         JSONObject ov = o.optJSONObject("overrides");
         if (ov != null) {
             for (Iterator<String> it = ov.keys(); it.hasNext(); ) {

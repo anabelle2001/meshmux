@@ -10,18 +10,18 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
-        app:navigationIcon="@drawable/ic_back"
-        app:title="@string/connection_check" />
+        app:navigationIcon="@drawable/ic_back" />
 
     <TextView
+        android:id="@+id/help"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingHorizontal="@dimen/title_inset"
         android:paddingBottom="8dp"
-        android:text="@string/connection_check_help"
         android:textAppearance="?attr/textAppearanceBodyMedium" />
 
     <ScrollView
+        android:id="@+id/scroll"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">

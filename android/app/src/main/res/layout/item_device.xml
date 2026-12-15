@@ -17,7 +17,7 @@
         android:id="@+id/device_name"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="12dp"
+        android:layout_marginStart="12dp"
         android:layout_weight="1"
         android:ellipsize="middle"
         android:singleLine="true"
@@ -31,4 +31,13 @@
         android:contentDescription="@string/collision_title"
         android:src="@drawable/ic_warning"
         android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/latency"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="end"
+        android:minWidth="56dp"
+        android:singleLine="true"
+        android:textAppearance="?attr/textAppearanceBodySmall" />
 </LinearLayout>

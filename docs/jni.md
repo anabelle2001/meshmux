@@ -86,12 +86,13 @@ new one is attached it stops reading the old one and closes it.
 ```json
 { "profiles": [ { "id": "a1", "state": "connected", "address": "fd12:3456:789a:1::646c:7dd7",
                   "login_url": null, "login_code": null, "error": null, "peers": 4,
+                  "account": { "name": "alice@example.com", "sso": true },
                   "exit_nodes": [ { "id": "gw", "name": "gw", "peers": [ "nas.netbird.cloud" ] } ],
                   "devices": [ { "id": "nas.netbird.cloud", "name": "nas", "online": true,
                                  "dns": "nas.netbird.cloud", "v4": "100.64.0.5", "v6": null,
                                  "network_v4": "100.64.0.5", "network_v6": null,
                                  "qualified": false, "qualified_name": "nas.work.netbird6", "qualified_v6": "fd12:3456:789a:1::6440:5",
-                                 "override": null,
+                                 "override": null, "latency_ms": 12.3,
                                  "collisions": [ { "profile": "c3", "peer": "pc.netbird.cloud",
                                                    "addrs": [ "100.64.0.5" ], "other_wins": false } ] } ] } ],
   "exit_node": { "profile": "a1", "node": "gw", "name": "gw", "active": true, "offered": true },
@@ -102,6 +103,12 @@ new one is attached it stops reading the old one and closes it.
 device has inside its own network. `qualified_*` work in every mode but Off. `online` is null when the network can't
 tell. `exit_node` is null when none is chosen; `active` means internet traffic
 is being sent into that network.
+
+`account` is null until connected, and its `name` is null or empty if the
+network doesn't say. `sso` is false when the device joined with a key.
+`latency_ms` is null unless `measureLatency(handle, id)` was called for that
+profile in the last 20 seconds; call it every few seconds while someone is
+looking.
 
 `state` is `off`, `starting`, `needs_login`, `connected`, `stopped` or `error`.
 

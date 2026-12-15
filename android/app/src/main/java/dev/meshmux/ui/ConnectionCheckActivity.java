@@ -15,8 +15,6 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.widget.TextView;
 
-import androidx.activity.EdgeToEdge;
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.appbar.MaterialToolbar;
 
@@ -43,7 +41,7 @@ import dev.meshmux.service.SystemVpn;
  * servers, or between other apps and the tunnel. The text is meant to be copied into a bug report;
  * it has no account or device names. An error may include the address of a DNS server.
  */
-public final class ConnectionCheckActivity extends AppCompatActivity {
+public final class ConnectionCheckActivity extends BaseActivity {
     private static final String TEST_NAME = "login.netbird.io";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -62,10 +60,11 @@ public final class ConnectionCheckActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_connection_check);
+        setContentView(R.layout.activity_report);
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
+        toolbar.setTitle(R.string.connection_check);
+        this.<TextView>findViewById(R.id.help).setText(R.string.connection_check_help);
         toolbar.setNavigationOnClickListener(v -> finish());
         cm = getSystemService(ConnectivityManager.class);
         report = findViewById(R.id.report);

@@ -67,6 +67,10 @@ public final class CoreSession {
         if (handle != 0) MeshMux.dnsAnswer(handle, id, reply);
     }
 
+    public synchronized void measureLatency(String profileId) {
+        if (handle != 0) MeshMux.measureLatency(handle, profileId);
+    }
+
     public synchronized String diagnostics() {
         return handle != 0 ? MeshMux.diagnostics(handle) : null;
     }

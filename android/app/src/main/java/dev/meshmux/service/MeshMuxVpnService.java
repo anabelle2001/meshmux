@@ -161,7 +161,6 @@ public final class MeshMuxVpnService extends VpnService {
         getContentResolver().unregisterContentObserver(privateDnsObserver);
         lastDns = null;
         privateDns = null;
-        repo.setPrivateDns(null);
         repo.detachSession();
         if (session != null) {
             CoreSession s = session;
@@ -366,7 +365,6 @@ public final class MeshMuxVpnService extends VpnService {
         if (session == null || Objects.equals(provider, privateDns)) return;
         boolean rebuild = (provider == null) != (privateDns == null);
         privateDns = provider;
-        repo.setPrivateDns(provider);
         if (rebuild) rebuildTun();
     }
 

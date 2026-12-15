@@ -19,6 +19,8 @@ public final class CoreStatus {
         /** What the login page asks to compare, or null. */
         public final String loginCode;
         public final int peers;
+        /** Null until connected. */
+        public final Account account;
         public final List<Device> devices;
         public final List<ExitNode> exitNodes;
 
@@ -30,8 +32,23 @@ public final class CoreStatus {
             loginCode = optStr(o, "login_code");
             error = optStr(o, "error");
             peers = o.optInt("peers", 0);
+            JSONObject a = o.optJSONObject("account");
+            account = a == null ? null : new Account(optStr(a, "name"), a.optBoolean("sso"));
             devices = list(o, "devices", Device::new);
             exitNodes = list(o, "exit_nodes", ExitNode::new);
+        }
+
+        public boolean connected() {
+            return "connected".equals(state);
+        }
+
+        public boolean needsLogin() {
+            return "needs_login".equals(state);
+        }
+
+        /** It won't connect without the user doing something. */
+        public boolean failed() {
+            return needsLogin() || "error".equals(state) || (error != null && !connected());
         }
 
         public Device device(String deviceId) {
@@ -56,6 +73,19 @@ public final class CoreStatus {
         }
     }
 
+    /** Whose device this is on a network. */
+    public static final class Account {
+        /** An email address or the like; null if the network doesn't say. */
+        public final String name;
+        /** Signed in through the browser, rather than with a key. */
+        public final boolean sso;
+
+        Account(String name, boolean sso) {
+            this.name = name;
+            this.sso = sso;
+        }
+    }
+
     /** One device on a network, and how to reach it from here. */
     public static final class Device {
         /** The network's own name for it; the key for {@link Profile#overrides}. */
@@ -70,6 +100,8 @@ public final class CoreStatus {
         /** These work in every mode but Off. */
         public final String qualifiedName, qualifiedV6;
         public final boolean qualified;
+        /** Round trip in milliseconds, or null if not measured lately. */
+        public final Double latencyMs;
         /** {@link Profile#QUALIFIED_DEVICE}, {@link Profile#IGNORE_DEVICE} or null. */
         public final String override;
         public final List<Collision> collisions;
@@ -86,6 +118,7 @@ public final class CoreStatus {
             qualifiedName = optStr(o, "qualified_name");
             qualifiedV6 = optStr(o, "qualified_v6");
             qualified = o.optBoolean("qualified");
+            latencyMs = o.has("latency_ms") && !o.isNull("latency_ms") ? o.getDouble("latency_ms") : null;
             override = optStr(o, "override");
             collisions = list(o, "collisions", Collision::new);
         }
@@ -93,6 +126,13 @@ public final class CoreStatus {
         /** An address collision the user hasn't decided about. */
         public boolean needsDecision() {
             return !collisions.isEmpty() && override == null;
+        }
+
+        /** Like {@link #needsDecision()}, for one of its addresses. */
+        public boolean needsDecision(String address) {
+            if (override != null) return false;
+            for (Collision c : collisions) if (c.addresses.contains(address)) return true;
+            return false;
         }
     }
 

@@ -5,10 +5,8 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.TextView;
-
-import androidx.activity.EdgeToEdge;
-import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
@@ -17,13 +15,17 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import dev.meshmux.R;
 import dev.meshmux.Repository;
+import dev.meshmux.model.CoreStatus;
 import dev.meshmux.model.Labels;
 import dev.meshmux.model.Profile;
 
 /** Adds a profile (no EXTRA_ID) or edits one. The kind is fixed once the profile exists. */
-public final class EditProfileActivity extends AppCompatActivity {
+public final class EditProfileActivity extends BaseActivity {
     public static final String EXTRA_ID = "id";
 
     private Repository repo;
@@ -41,7 +43,6 @@ public final class EditProfileActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_edit_profile);
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
@@ -103,6 +104,7 @@ public final class EditProfileActivity extends AppCompatActivity {
             refresh();
         }));
 
+        repo.status().observe(this, s -> showAccount());
         save.setOnClickListener(v -> save());
         delete.setVisibility(isNew ? View.GONE : View.VISIBLE);
         delete.setOnClickListener(v -> confirmDelete());
@@ -129,6 +131,34 @@ public final class EditProfileActivity extends AppCompatActivity {
         String l = text(label);
         example.setText(getString(R.string.qualified_example, Labels.qualifiedExample(profile.kind, l)));
         labelLayout.setError(labelError(l));
+    }
+
+    /** Who this device belongs to on the network, and how it got in: by SSO or with a key. */
+    private void showAccount() {
+        Profile now = isNew ? null : repo.find(profile.id);
+        boolean known = now != null && now.sso != null;
+        findViewById(R.id.account).setVisibility(known ? View.VISIBLE : View.GONE);
+        findViewById(R.id.keys_help).setVisibility(known ? View.GONE : View.VISIBLE);
+        TextInputLayout key = findViewById(profile.isNetbird() ? R.id.setup_key_layout : R.id.auth_key_layout);
+        key.setHelperText(known && now.sso ? getString(R.string.key_unused) : null);
+        if (!known) return;
+        profile.account = now.account;
+        profile.sso = now.sso;
+
+        CoreStatus status = repo.status().getValue();
+        CoreStatus.ProfileStatus s = status == null ? null : status.get(profile.id);
+        boolean connected = s != null && s.connected();
+        boolean loggedOut = s != null && s.needsLogin();
+        int how = now.sso ? (loggedOut ? R.string.account_sso_expired : R.string.account_sso)
+                : profile.isNetbird() ? R.string.account_setup_key : R.string.account_auth_key;
+        this.<TextView>findViewById(R.id.account_how).setText(how);
+        this.<ImageView>findViewById(R.id.account_icon).setImageResource(now.sso ? R.drawable.ic_person : R.drawable.ic_key);
+        List<String> lines = new ArrayList<>();
+        if (now.account != null && !now.account.isEmpty()) lines.add(now.account);
+        if (connected && s.address != null) lines.add(getString(R.string.account_address, s.address));
+        TextView who = findViewById(R.id.account_who);
+        who.setText(String.join("\n", lines));
+        who.setVisibility(lines.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private String labelError(String l) {

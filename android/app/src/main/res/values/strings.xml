@@ -55,7 +55,6 @@
     <string name="login_shared_session">Check the account: this browser may reuse one you\'re already signed in to.</string>
 
     <string name="main_switch">meshmux on or off</string>
-    <string name="state_disabled">meshmux is off</string>
 
     <string name="exit_node">Exit node</string>
     <string name="exit_none">None: internet traffic goes out directly</string>
@@ -99,7 +98,6 @@
     <string name="blocked_login_steps">The login page can\'t load while Android blocks connections outside the VPN.\n\n</string>
     <string name="open_vpn_settings">Open VPN settings</string>
     <string name="login_anyway">Log in anyway</string>
-    <string name="private_dns_text">Android\'s Private DNS is set to %1$s, so your devices can\'t be reached by name, only by address. To use names, tap here and set Private DNS to Automatic.</string>
 
     <string name="connection_check">Connection check</string>
     <string name="connection_check_help">Leave meshmux on, open a website in your browser, then come back here. The numbers at the bottom update by themselves. Nothing here names your accounts or devices.</string>
@@ -111,4 +109,70 @@
     <string name="login_no_page">Couldn\'t get a login page. Check your internet connection and try again.</string>
     <string name="devices_show">Show devices</string>
     <string name="devices_hide">Hide devices</string>
+
+    <string name="state_connected">Connected</string>
+    <string name="state_failed">Can\'t connect</string>
+    <string name="state_connecting">Connecting…</string>
+    <string name="state_needs_login">Needs login</string>
+    <string name="configure">Configure</string>
+    <string name="latency">%1$d ms</string>
+    <string name="latency_below_1">&lt; 1 ms</string>
+
+    <string name="account_sso">Signed in with SSO</string>
+    <string name="account_sso_expired">Signed out. Last signed in with SSO</string>
+    <string name="account_setup_key">Joined with a setup key</string>
+    <string name="account_auth_key">Joined with an auth key</string>
+    <string name="account_address">This phone is %1$s</string>
+    <string name="key_unused">Not used: this phone is signed in with SSO.</string>
+
+    <string name="dns_title">DNS for everything else</string>
+    <string name="dns_none">None</string>
+    <string name="dns_none_why">There\'s no internet connection.</string>
+    <string name="dns_from">Because your %1$s uses it</string>
+    <string name="dns_from_encrypted">Because your %1$s uses it. Encrypted by Private DNS</string>
+    <string name="dns_provider">Because it\'s set as Private DNS in Android. Your devices only work by address, not by name.</string>
+    <string name="dns_source_wifi">Wi-Fi network</string>
+    <string name="dns_source_mobile">mobile network</string>
+    <string name="dns_source_ethernet">wired network</string>
+    <string name="dns_source_vpn">other VPN</string>
+    <string name="dns_source_other">network</string>
+    <string name="dns_server_named">%1$s (%2$s)</string>
+    <string name="dns_details_none">There\'s no internet connection, so names outside your networks can\'t be looked up.</string>
+    <string name="dns_details_provider">Android\'s Private DNS is set to %1$s. Android then sends every lookup there, encrypted, and never asks meshmux. So your devices can\'t be reached by name, only by address.\n\nTo use names, set Private DNS to Automatic in Android\'s network settings.</string>
+    <string name="dns_details_intro">meshmux answers names of your devices itself. It passes every other name on to:</string>
+    <string name="dns_details_why">Why: your %1$s told this phone to use these. Android tries them in this order.</string>
+    <string name="dns_private_off">Private DNS is off in Android, so lookups aren\'t encrypted.</string>
+    <string name="dns_private_active">Private DNS is on (Automatic) in Android and this server supports it, so lookups are encrypted.</string>
+    <string name="dns_private_unsupported">Private DNS is set to Automatic in Android, but this server doesn\'t support it, so lookups aren\'t encrypted.</string>
+    <string name="dns_details_exit">Lookups go there directly, even when you use an exit node.</string>
+    <string name="network_settings">Network settings</string>
+
+    <string name="settings">Settings</string>
+    <string name="theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="colors">Colors</string>
+    <string name="colors_unavailable">Changing colors needs Android 12 or newer.</string>
+    <string name="color_default">meshmux</string>
+    <string name="color_wallpaper">Wallpaper</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_purple">Purple</string>
+    <string name="color_pink">Pink</string>
+    <string name="color_red">Red</string>
+    <string name="color_orange">Orange</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_green">Green</string>
+    <string name="color_gray">Gray</string>
+    <string name="color_custom">Custom</string>
+    <string name="color_custom_title">Custom color</string>
+    <string name="hue">Hue</string>
+    <string name="use_color">Use</string>
+    <string name="troubleshooting">Troubleshooting</string>
+    <string name="version">Version %1$s</string>
+
+    <string name="logs">Logs</string>
+    <string name="logs_help">What meshmux did lately. This can include names and addresses of your accounts and devices, so check it before you share it.</string>
+    <string name="logs_empty">Nothing has been logged yet.</string>
+    <string name="refresh">Refresh</string>
 </resources>

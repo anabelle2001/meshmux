@@ -27,86 +27,6 @@
                 android:contentDescription="@string/main_switch" />
         </com.google.android.material.appbar.MaterialToolbar>
 
-        <TextView
-            android:id="@+id/native_banner"
-            style="@style/Banner"
-            android:background="@drawable/bg_banner"
-            android:backgroundTint="?attr/colorErrorContainer"
-            android:textColor="?attr/colorOnErrorContainer" />
-
-        <TextView
-            android:id="@+id/error_banner"
-            style="@style/Banner"
-            android:background="@drawable/bg_banner"
-            android:backgroundTint="?attr/colorErrorContainer"
-            android:textColor="?attr/colorOnErrorContainer" />
-
-        <LinearLayout
-            android:id="@+id/blocked_banner"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_banner"
-            android:backgroundTint="?attr/colorErrorContainer"
-            android:layout_marginHorizontal="@dimen/banner_margin"
-            android:layout_marginBottom="8dp"
-            android:orientation="vertical"
-            android:paddingHorizontal="@dimen/card_padding"
-            android:paddingVertical="12dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/blocked_text"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="?attr/colorOnErrorContainer" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/blocked_fix"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="end"
-                android:text="@string/blocked_fix" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/private_dns_banner"
-            style="@style/Banner"
-            android:background="@drawable/bg_banner"
-            android:backgroundTint="?attr/colorSecondaryContainer"
-            android:textColor="?attr/colorOnSecondaryContainer" />
-
-        <TextView
-            android:id="@+id/conflict_banner"
-            style="@style/Banner"
-            android:background="@drawable/bg_banner"
-            android:backgroundTint="?attr/colorTertiaryContainer"
-            android:textColor="?attr/colorOnTertiaryContainer" />
-
-        <LinearLayout
-            android:id="@+id/exit_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="@dimen/exit_margin"
-            android:background="@drawable/bg_exit"
-            android:minHeight="56dp"
-            android:orientation="vertical"
-            android:paddingHorizontal="@dimen/card_padding"
-            android:paddingVertical="8dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/exit_node"
-                android:textAppearance="?attr/textAppearanceLabelMedium" />
-
-            <TextView
-                android:id="@+id/exit_text"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textAppearance="?attr/textAppearanceBodyLarge" />
-        </LinearLayout>
-
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -123,7 +43,8 @@
                 android:id="@+id/empty_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center"
+                android:layout_gravity="center_horizontal|bottom"
+                android:layout_marginBottom="120dp"
                 android:padding="32dp"
                 android:gravity="center"
                 android:text="@string/empty_profiles"

@@ -1,6 +1,7 @@
 package dev.meshmux.model;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -32,8 +33,9 @@ public class CoreJsonParsingTest {
 
     @Test
     public void devicesAndExitNodes() throws Exception {
-        CoreStatus s = CoreStatus.parse("{ \"profiles\": [ { \"id\": \"a1\", \"state\": \"connected\", \"devices\": [ "
-                + "{ \"id\": \"nas.netbird.cloud\", \"name\": \"nas\", \"online\": null, \"dns\": \"nas.netbird.cloud\", "
+        CoreStatus s = CoreStatus.parse("{ \"profiles\": [ { \"id\": \"a1\", \"state\": \"connected\", "
+                + "\"account\": { \"name\": \"alice@example.com\", \"sso\": true }, \"devices\": [ "
+                + "{ \"id\": \"nas.netbird.cloud\", \"latency_ms\": 0.4, \"name\": \"nas\", \"online\": null, \"dns\": \"nas.netbird.cloud\", "
                 + "\"v4\": \"100.64.0.5\", \"v6\": null, \"network_v4\": \"100.64.0.5\", \"qualified\": false, "
                 + "\"qualified_name\": \"nas.work.netbird6\", \"override\": null, \"collisions\": [ "
                 + "{ \"profile\": \"b2\", \"peer\": \"pc.netbird.cloud\", \"addrs\": [\"100.64.0.5\"], \"other_wins\": true } ] } ],"
@@ -43,7 +45,12 @@ public class CoreJsonParsingTest {
         assertNull("unknown is not offline", d.online);
         assertEquals("100.64.0.5", d.v4);
         assertNull(d.v6);
+        assertEquals(0.4, d.latencyMs, 0);
+        assertTrue(s.get("a1").account.sso);
+        assertEquals("alice@example.com", s.get("a1").account.name);
         assertTrue(d.needsDecision());
+        assertTrue(d.needsDecision("100.64.0.5"));
+        assertFalse("only the shared address", d.needsDecision("fd00::5"));
         assertTrue(d.collisions.get(0).otherWins);
         assertEquals("pc.netbird.cloud", d.collisions.get(0).device);
         assertEquals(Arrays.asList("nas.netbird.cloud"), s.get("a1").exitNodes.get(0).devices);

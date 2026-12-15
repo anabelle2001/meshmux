@@ -38,6 +38,9 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         void onDevice(Profile p, CoreStatus.Device d);
 
         void onCollision(Profile p, CoreStatus.Device d);
+
+        /** The device list is now visible. */
+        void onExpanded(Profile p);
     }
 
     private final Callbacks callbacks;
@@ -55,6 +58,17 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         if (dragFrom >= 0) return; // don't fight an ongoing drag; the commit brings a fresh list
         profiles = new ArrayList<>(ps);
         notifyDataSetChanged();
+    }
+
+    /** Ids of the profiles whose devices are visible. */
+    List<String> expanded() {
+        List<String> out = new ArrayList<>();
+        for (Profile p : profiles) if (expanded.contains(p.id) && hasDevices(p, status.get(p.id))) out.add(p.id);
+        return out;
+    }
+
+    private boolean hasDevices(Profile p, CoreStatus.ProfileStatus s) {
+        return enabled && s != null && s.connected() && !s.devices.isEmpty() && !Profile.MODE_OFF.equals(p.mode);
     }
 
     void setEnabled(boolean on) {
@@ -104,7 +118,8 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         final LinearLayout devices;
         final View devicesHeader, devicesDivider;
         final TextView devicesTitle;
-        final ImageView devicesArrow;
+        final ImageView devicesArrow, dot;
+        final View gear, statusRow;
         final MaterialButtonToggleGroup mode;
         final MaterialButton login, up, down;
         boolean binding;
@@ -115,6 +130,9 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             name = v.findViewById(R.id.name);
             subtitle = v.findViewById(R.id.subtitle);
             statusText = v.findViewById(R.id.status);
+            dot = v.findViewById(R.id.dot);
+            gear = v.findViewById(R.id.configure);
+            statusRow = v.findViewById(R.id.status_row);
             devices = v.findViewById(R.id.devices);
             devicesHeader = v.findViewById(R.id.devices_header);
             devicesDivider = v.findViewById(R.id.devices_divider);
@@ -125,6 +143,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             up = v.findViewById(R.id.move_up);
             down = v.findViewById(R.id.move_down);
             v.setOnClickListener(x -> callbacks.onEdit(profile));
+            gear.setOnClickListener(x -> callbacks.onEdit(profile));
             mode.addOnButtonCheckedListener((group, id, checked) -> {
                 if (binding || !checked || profile == null) return;
                 String m = id == R.id.mode_on ? Profile.MODE_ON
@@ -155,10 +174,11 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             down.setEnabled(position < profiles.size() - 1);
 
             CoreStatus.ProfileStatus s = status.get(p.id);
-            boolean hasPeers = enabled && s != null && "connected".equals(s.state) && !s.devices.isEmpty()
-                    && !Profile.MODE_OFF.equals(p.mode);
+            boolean hasPeers = hasDevices(p, s);
             boolean open = hasPeers && expanded.contains(p.id);
-            statusText.setText(describe(c, p, s));
+            bindDot(c, p, s);
+            String text = describe(c, p, s);
+            statusText.setText(text);
             devicesHeader.setVisibility(hasPeers ? View.VISIBLE : View.GONE);
             devicesDivider.setVisibility(hasPeers ? View.VISIBLE : View.GONE);
             if (hasPeers) {
@@ -168,16 +188,29 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
                 devicesArrow.setImageResource(open ? R.drawable.ic_arrow_up : R.drawable.ic_arrow_down);
                 ViewCompat.setStateDescription(devicesHeader, c.getString(open ? R.string.devices_hide : R.string.devices_show));
                 devicesHeader.setOnClickListener(x -> {
-                    if (!expanded.remove(p.id)) expanded.add(p.id);
+                    if (!expanded.remove(p.id)) {
+                        expanded.add(p.id);
+                        callbacks.onExpanded(p);
+                    }
                     notifyItemChanged(getBindingAdapterPosition());
                 });
             }
             devices.setVisibility(open ? View.VISIBLE : View.GONE);
             bindDevices(p, open ? s.devices : Collections.emptyList());
-            login.setVisibility(enabled && s != null && "needs_login".equals(s.state)
-                    && !Profile.MODE_OFF.equals(p.mode) ? View.VISIBLE : View.GONE);
+            boolean needsLogin = enabled && s != null && s.needsLogin() && !Profile.MODE_OFF.equals(p.mode);
+            login.setVisibility(needsLogin ? View.VISIBLE : View.GONE);
+            statusRow.setVisibility(needsLogin || !text.isEmpty() ? View.VISIBLE : View.GONE);
             login.setOnClickListener(x -> callbacks.onLogin(p));
             binding = false;
+        }
+
+        /** Green: connected. Red: needs the user. Gray: off, or still on its way. */
+        void bindDot(Context c, Profile p, CoreStatus.ProfileStatus s) {
+            boolean off = !enabled || s == null || Profile.MODE_OFF.equals(p.mode);
+            boolean green = !off && s.connected(), red = !off && s.failed();
+            dot.setImageResource(green ? R.drawable.status_online : red ? R.drawable.status_failed : R.drawable.status_offline);
+            dot.setContentDescription(c.getString(green ? R.string.state_connected : red ? R.string.state_failed
+                    : off ? R.string.state_off : R.string.state_connecting));
         }
 
         /** Reuses the rows from last time; the list is rebound on every status change. */
@@ -195,6 +228,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
                 r.name.setText(d.dns == null ? d.name : d.dns);
                 r.online.setImageResource(DeviceMenu.onlineIcon(d));
                 r.online.setContentDescription(devices.getContext().getString(DeviceMenu.onlineText(d)));
+                r.latency.setText(DeviceMenu.latency(devices.getContext(), d));
                 r.collision.setVisibility(d.needsDecision() ? View.VISIBLE : View.GONE);
                 r.collision.setOnClickListener(x -> callbacks.onCollision(p, d));
                 row.setOnClickListener(x -> callbacks.onDevice(p, d));
@@ -204,24 +238,26 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
 
     private static final class DeviceRow {
         final ImageView online;
-        final TextView name;
+        final TextView name, latency;
         final View collision;
 
         DeviceRow(View v) {
             online = v.findViewById(R.id.online);
             name = v.findViewById(R.id.device_name);
+            latency = v.findViewById(R.id.latency);
             collision = v.findViewById(R.id.collision);
         }
     }
 
+    /** What the dot can't say; empty if it says it all. */
     private String describe(Context c, Profile p, CoreStatus.ProfileStatus s) {
-        if (Profile.MODE_OFF.equals(p.mode)) return c.getString(R.string.state_off);
-        if (!enabled) return c.getString(R.string.state_disabled);
+        if (!enabled || Profile.MODE_OFF.equals(p.mode)) return "";
         if (s == null) return c.getString(R.string.state_not_running);
-        StringBuilder sb = new StringBuilder(s.state == null ? "?" : s.state.replace('_', ' '));
-        if (s.address != null) sb.append(" · ").append(s.address);
-        if (s.loginCode != null) sb.append("\n").append(c.getString(R.string.login_code, s.loginCode));
-        if (s.error != null) sb.append("\n").append(s.error);
-        return sb.toString();
+        List<String> lines = new ArrayList<>();
+        if (s.needsLogin()) lines.add(c.getString(R.string.state_needs_login));
+        else if (!s.connected() && s.error == null) lines.add(c.getString(R.string.state_connecting));
+        if (s.loginCode != null) lines.add(c.getString(R.string.login_code, s.loginCode));
+        if (s.error != null) lines.add(s.error);
+        return String.join("\n", lines);
     }
 }

@@ -88,6 +88,13 @@ public final class MeshMux {
     /** @param reply the DNS message, or null if it couldn't be resolved */
     public static native void dnsAnswer(long handle, long id, byte[] reply);
 
+    /**
+     * Measures round trips to a profile's devices. The results show up as "latency_ms" in
+     * {@link #status} and go away after 20 seconds, so call it every few seconds while someone is
+     * looking.
+     */
+    public static native void measureLatency(long handle, String profileId);
+
     /** Counters since the start: {"tun_packets","dns_forwarded","dns_answered","dns_failed",...}. */
     public static native String diagnostics(long handle);
 

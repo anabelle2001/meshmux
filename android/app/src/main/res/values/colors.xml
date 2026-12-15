@@ -7,4 +7,6 @@
     <color name="on_brand_container">#00201A</color>
     <color name="selected">#CEE9E0</color>
     <color name="on_selected">#07201A</color>
+    <!-- Shows the app's own colours in the settings, the same in light and dark. -->
+    <color name="default_swatch">#2E6B5E</color>
 </resources>
