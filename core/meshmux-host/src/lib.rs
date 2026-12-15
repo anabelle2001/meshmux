@@ -298,6 +298,9 @@ impl Controller {
     }
 
     fn on_backend_event(&self, profile: &str, event: &Value) {
+        if !self.running.lock().unwrap().contains_key(profile) {
+            return; // the last words of a client that was just turned off
+        }
         {
             let mut status = self.status.lock().unwrap();
             let Some(st) = status.get_mut(profile) else { return };
@@ -476,7 +479,7 @@ mod tests {
 
     #[test]
     fn starts_restarts_and_stops_backends() {
-        let (c, _, created, _) = controller();
+        let (c, _, created, sinks) = controller();
         c.set_profiles(vec![spec("a", Mode::Qualified, 1, json!({})), spec("b", Mode::Off, 2, json!({}))]).unwrap();
         assert_eq!(created.load(Ordering::Relaxed), 1);
         // Switching modes keeps the backend; changing its config restarts it.
@@ -486,6 +489,7 @@ mod tests {
         assert_eq!(created.load(Ordering::Relaxed), 2);
         c.set_profiles(vec![spec("a", Mode::Off, 1, json!({"setup_key": "x"}))]).unwrap();
         assert!(c.running.lock().unwrap().is_empty());
+        sinks.lock().unwrap()[0].backend_event("a", &json!({ "type": "state", "state": "stopped" }));
         assert_eq!(c.status()["profiles"][0]["state"], "off");
     }
 

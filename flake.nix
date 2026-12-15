@@ -35,6 +35,9 @@
         };
       };
 
+      # Exit nodes and device access end to end: nix build .#checks.x86_64-linux.exit-nodes
+      checks.${system}.exit-nodes = import ./nix/tests.nix { inherit pkgs meshmux; module = self.nixosModules.default; };
+
       nixosModules.default = { ... }: {
         imports = [ ./nix/module.nix ];
         services.meshmux.package = nixpkgs.lib.mkDefault meshmux;

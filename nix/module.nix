@@ -65,6 +65,15 @@ in
       });
     '';
 
+    # meshmux manages its interface itself. Otherwise dhcpcd drops the DNS
+    # settings whenever an address changes.
+    networking.dhcpcd.denyInterfaces = [ "meshmux0" ];
+    systemd.network.networks."50-meshmux" = {
+      matchConfig.Name = "meshmux0";
+      linkConfig = { Unmanaged = true; ActivationPolicy = "manual"; };
+    };
+    networking.networkmanager.unmanaged = [ "meshmux0" ];
+
     # With an exit node, replies to the clients' own packets come in on an
     # interface the default route doesn't point at.
     networking.firewall.checkReversePath = "loose";

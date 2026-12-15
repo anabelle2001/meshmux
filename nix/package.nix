@@ -5,6 +5,7 @@ let
   goSource = runCommand "meshmux-go-source" { } ''
     mkdir -p $out/vendor
     cp -r ${../go} $out/go
+    cp -r ${../tests} $out/tests
     cp -r ${netbird-src} $out/vendor/netbird
     cp -r ${tailscale-src} $out/vendor/tailscale
     chmod -R u+w $out
@@ -32,6 +33,22 @@ let
     '';
     doCheck = false; # needs network access
   };
+
+  # See tests/netbird-server; used by nix/tests.nix.
+  netbirdTestServer = buildGo127Module {
+    pname = "netbird-test-server";
+    version = "0.1.0";
+    src = goSource;
+    modRoot = "tests/netbird-server";
+    proxyVendor = true;
+    vendorHash = "sha256-D1TCd0SmsisiVeWDF2Omtcwpcgbecxu8hjCJgV/m/mo=";
+    buildPhase = "go test -c -o netbird-test-server .";
+    installPhase = ''
+      install -Dm755 netbird-test-server -t $out/bin
+      install -Dm644 ../../vendor/netbird/client/testdata/store.sql -t $out/share
+    '';
+    doCheck = false;
+  };
 in
 rustPlatform.buildRustPackage {
   pname = "meshmux";
@@ -49,7 +66,7 @@ rustPlatform.buildRustPackage {
     mkdir -p $out/lib
     ln -s ${clients}/lib/libmeshmux_go.so $out/lib/
   '';
-  passthru = { inherit clients; };
+  passthru = { inherit clients netbirdTestServer; };
   meta = {
     description = "Several NetBird and Tailscale accounts through one tunnel";
     mainProgram = "meshmux";
