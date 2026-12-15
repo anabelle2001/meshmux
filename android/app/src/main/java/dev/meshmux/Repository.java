@@ -179,6 +179,22 @@ public final class Repository {
         changed();
     }
 
+    /** Logs the profile out but keeps it. The core asks for a new login unless the profile is off. */
+    public void signOut(String id) {
+        synchronized (this) {
+            Profile p = store.find(id);
+            if (p == null) return;
+            p.account = null;
+            p.sso = null;
+        }
+        changed(); // the core needs to know the current settings first
+        coreThread.execute(() -> {
+            CoreSession s = session;
+            if (s == null || !s.signOut(id)) deleteRecursively(new File(stateDir(), id));
+            refreshStatusNow();
+        });
+    }
+
     private void changed() {
         synchronized (this) {
             try {
@@ -297,7 +313,7 @@ public final class Repository {
             boolean changed = false;
             for (Profile p : store.profiles()) {
                 CoreStatus.ProfileStatus st = s.get(p.id);
-                if (st == null || st.account == null) continue;
+                if (st == null || st.account == null || !st.connected()) continue;
                 if (Objects.equals(p.account, st.account.name) && Objects.equals(p.sso, st.account.sso)) continue;
                 p.account = st.account.name;
                 p.sso = st.account.sso;

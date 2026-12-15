@@ -211,6 +211,16 @@ lazy connections off. The price is keep-alive traffic to every online peer.
   mobile data interrupts them for about 15 s; they come back direct.
 * A NetBird exit node (test server, through a relay) carrying a browser's
   traffic, also with "Block connections without VPN" on.
+* GrapheneOS (Android 17, built from source for the emulator): permissions, the
+  VPN request, signing in through Vanadium, `ping` by Qualified name, signing
+  out and in again. GrapheneOS turns on Always-on and "Block connections
+  without VPN" at the moment the VPN is first allowed, so the app checks for the
+  block right before it opens a login page and continues once it is off. Its
+  emulator image needs `GLDirectMem = on` and
+  `HasSharedSlotsHostMemoryAllocator = on` in `~/.android/advancedFeatures.ini`,
+  or it restarts in a loop.
+* NetBird's server being unreachable at the start: meshmux keeps trying and
+  connects once it's back.
 * "Block connections without VPN" without an exit node: the browser is blocked,
   the app explains it, and after following its steps the login page loads.
   Another app being Always-on: permission is refused, explained, and meshmux
@@ -247,8 +257,6 @@ unrelated organisations is still to do.
 * Subnet routes from a Qualified profile. (On profiles get them already.)
 * DNS through the exit node.
 * An exit node on Tailscale's or NetBird's real service; only test servers so far.
-* A run on GrapheneOS itself, and on Android 17, where the app
-  asks for `ACCESS_LOCAL_NETWORK` so it can reach devices on the same LAN directly.
 * Per-profile DNS forwarding (NetBird nameserver groups, Tailscale split DNS).
 * ICMP error translation (for path-MTU discovery and traceroute).
 * A panic in any Go client kills the whole app. Recover where possible, or

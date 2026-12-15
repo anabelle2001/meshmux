@@ -1,11 +1,11 @@
 package dev.meshmux.ui;
 
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
-import android.widget.ImageView;
 import android.widget.TextView;
 
 import com.google.android.material.appbar.MaterialToolbar;
@@ -35,8 +35,8 @@ public final class EditProfileActivity extends BaseActivity {
     private boolean labelEdited;
     private boolean settingLabel;
 
-    private MaterialButtonToggleGroup kindGroup;
-    private TextInputLayout nameLayout, labelLayout, hostnameLayout;
+    private MaterialButtonToggleGroup kindGroup, method;
+    private TextInputLayout setupKeyLayout, authKeyLayout, nameLayout, labelLayout, hostnameLayout;
     private TextInputEditText name, label, hostname, managementUrl, setupKey, controlUrl, authKey;
     private View netbirdFields, tailscaleFields;
     private TextView example;
@@ -60,6 +60,9 @@ public final class EditProfileActivity extends BaseActivity {
         setTitle(isNew ? R.string.title_add : R.string.title_edit);
 
         kindGroup = findViewById(R.id.kind);
+        method = findViewById(R.id.method);
+        setupKeyLayout = findViewById(R.id.setup_key_layout);
+        authKeyLayout = findViewById(R.id.auth_key_layout);
         nameLayout = findViewById(R.id.name_layout);
         labelLayout = findViewById(R.id.label_layout);
         hostnameLayout = findViewById(R.id.hostname_layout);
@@ -84,6 +87,7 @@ public final class EditProfileActivity extends BaseActivity {
             setupKey.setText(profile.setupKey);
             controlUrl.setText(profile.controlUrl);
             authKey.setText(profile.authKey);
+            method.check(profile.useKey ? R.id.method_key : R.id.method_sso);
             kindGroup.check(profile.isNetbird() ? R.id.kind_netbird : R.id.kind_tailscale);
         } else {
             profile.kind = savedInstanceState.getString("kind", profile.kind);
@@ -96,6 +100,10 @@ public final class EditProfileActivity extends BaseActivity {
             refresh();
         });
 
+        method.addOnButtonCheckedListener((g, checkedId, checked) -> {
+            if (checked) showSignIn();
+        });
+
         name.addTextChangedListener(new Watcher(() -> {
             if (!labelEdited) setLabelText(Labels.fromName(text(name)));
         }));
@@ -104,8 +112,12 @@ public final class EditProfileActivity extends BaseActivity {
             refresh();
         }));
 
-        repo.status().observe(this, s -> showAccount());
-        save.setOnClickListener(v -> save());
+        repo.status().observe(this, s -> showSignIn());
+        save.setOnClickListener(v -> {
+            if (read()) store(() -> { });
+        });
+        findViewById(R.id.sign_in).setOnClickListener(v -> signIn());
+        findViewById(R.id.sign_out).setOnClickListener(v -> confirmSignOut());
         delete.setVisibility(isNew ? View.GONE : View.VISIBLE);
         delete.setOnClickListener(v -> confirmDelete());
         refresh();
@@ -131,34 +143,87 @@ public final class EditProfileActivity extends BaseActivity {
         String l = text(label);
         example.setText(getString(R.string.qualified_example, Labels.qualifiedExample(profile.kind, l)));
         labelLayout.setError(labelError(l));
+        showSignIn();
     }
 
-    /** Who this device belongs to on the network, and how it got in: by SSO or with a key. */
-    private void showAccount() {
-        Profile now = isNew ? null : repo.find(profile.id);
-        boolean known = now != null && now.sso != null;
-        findViewById(R.id.account).setVisibility(known ? View.VISIBLE : View.GONE);
-        findViewById(R.id.keys_help).setVisibility(known ? View.GONE : View.VISIBLE);
-        TextInputLayout key = findViewById(profile.isNetbird() ? R.id.setup_key_layout : R.id.auth_key_layout);
-        key.setHelperText(known && now.sso ? getString(R.string.key_unused) : null);
-        if (!known) return;
-        profile.account = now.account;
-        profile.sso = now.sso;
+    private boolean useKey() {
+        return method.getCheckedButtonId() == R.id.method_key;
+    }
 
+    /** The key field, or who this device is signed in as with a button to change that. */
+    private void showSignIn() {
+        boolean key = useKey(), netbird = profile.isNetbird();
+        setupKeyLayout.setVisibility(key && netbird ? View.VISIBLE : View.GONE);
+        authKeyLayout.setVisibility(key && !netbird ? View.VISIBLE : View.GONE);
+        this.<MaterialButton>findViewById(R.id.method_key).setText(netbird ? R.string.method_setup_key : R.string.method_auth_key);
+
+        Profile stored = isNew ? null : repo.find(profile.id);
+        if (stored != null) { // may have changed since this screen opened
+            profile.account = stored.account;
+            profile.sso = stored.sso;
+        }
         CoreStatus status = repo.status().getValue();
         CoreStatus.ProfileStatus s = status == null ? null : status.get(profile.id);
         boolean connected = s != null && s.connected();
-        boolean loggedOut = s != null && s.needsLogin();
-        int how = now.sso ? (loggedOut ? R.string.account_sso_expired : R.string.account_sso)
-                : profile.isNetbird() ? R.string.account_setup_key : R.string.account_auth_key;
-        this.<TextView>findViewById(R.id.account_how).setText(how);
-        this.<ImageView>findViewById(R.id.account_icon).setImageResource(now.sso ? R.drawable.ic_person : R.drawable.ic_key);
+        // While it's off, go by how it was left.
+        boolean joined = stored != null && stored.sso != null && stored.useKey == key && (s == null || !s.needsLogin());
+
+        this.<TextView>findViewById(R.id.account_how).setText(key
+                ? joined ? R.string.joined_key : R.string.not_joined_key
+                : joined ? R.string.signed_in : R.string.signed_out);
         List<String> lines = new ArrayList<>();
-        if (now.account != null && !now.account.isEmpty()) lines.add(now.account);
-        if (connected && s.address != null) lines.add(getString(R.string.account_address, s.address));
+        if (joined && profile.account != null && !profile.account.isEmpty()) lines.add(profile.account);
+        if (joined && connected && s.address != null) lines.add(getString(R.string.account_address, s.address));
         TextView who = findViewById(R.id.account_who);
         who.setText(String.join("\n", lines));
         who.setVisibility(lines.isEmpty() ? View.GONE : View.VISIBLE);
+        findViewById(R.id.sign_in).setVisibility(!key && !joined ? View.VISIBLE : View.GONE);
+        findViewById(R.id.sign_out).setVisibility(!key && joined ? View.VISIBLE : View.GONE);
+    }
+
+    /** Saves, turns the profile on if needed, and lets the main screen open the login page. */
+    private void signIn() {
+        if (!read()) return;
+        if (Profile.MODE_OFF.equals(profile.mode)) profile.mode = Profile.MODE_QUALIFIED;
+        store(() -> {
+            repo.setEnabled(true);
+            startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.EXTRA_LOGIN, profile.id)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        });
+    }
+
+    private void confirmSignOut() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.sign_out_title, profile.displayName()))
+                .setMessage(R.string.sign_out_message)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.sign_out, (d, w) -> {
+                    repo.signOut(profile.id);
+                    showSignIn();
+                })
+                .show();
+    }
+
+    /** Saves and closes. A device keeps its identity, so joining another way means leaving first. */
+    private void store(Runnable then) {
+        Profile stored = isNew ? null : repo.find(profile.id);
+        if (stored == null || stored.sso == null || stored.useKey == profile.useKey) {
+            repo.save(profile);
+            then.run();
+            finish();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.switch_title)
+                .setMessage(getString(R.string.switch_message, profile.displayName()))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.leave, (d, w) -> {
+                    repo.save(profile);
+                    repo.signOut(profile.id);
+                    then.run();
+                    finish();
+                })
+                .show();
     }
 
     private String labelError(String l) {
@@ -168,16 +233,20 @@ public final class EditProfileActivity extends BaseActivity {
         return null;
     }
 
-    private void save() {
+    /** Takes over what was typed. False, with the fields marked, if something is missing. */
+    private boolean read() {
         String l = text(label);
         String err = l.isEmpty() ? getString(R.string.error_label_required) : labelError(l);
         labelLayout.setError(err);
         String n = text(name);
         nameLayout.setError(n.isEmpty() ? getString(R.string.error_name_required) : null);
-        if (err != null || n.isEmpty()) return;
+        boolean keyMissing = useKey() && text(profile.isNetbird() ? setupKey : authKey).isEmpty();
+        (profile.isNetbird() ? setupKeyLayout : authKeyLayout).setError(keyMissing ? getString(R.string.error_key_required) : null);
+        if (err != null || n.isEmpty() || keyMissing) return false;
 
         profile.name = n;
         profile.label = l;
+        profile.useKey = useKey();
         profile.hostname = text(hostname);
         if (profile.isNetbird()) {
             String url = text(managementUrl);
@@ -187,8 +256,7 @@ public final class EditProfileActivity extends BaseActivity {
             profile.controlUrl = text(controlUrl);
             profile.authKey = text(authKey);
         }
-        repo.save(profile);
-        finish();
+        return true;
     }
 
     private void confirmDelete() {

@@ -29,6 +29,8 @@ public final class Profile {
     /** 1..65535, assigned once at creation, never reused. */
     public int slot;
     public String hostname = "";
+    /** Join with the setup or auth key instead of signing in through the browser. */
+    public boolean useKey;
     // NetBird
     public String managementUrl = DEFAULT_MANAGEMENT_URL;
     public String setupKey = "";
@@ -68,6 +70,7 @@ public final class Profile {
         o.put("mode", mode);
         o.put("slot", slot);
         o.put("hostname", hostname);
+        o.put("use_key", useKey);
         o.put("management_url", managementUrl);
         o.put("setup_key", setupKey);
         o.put("control_url", controlUrl);
@@ -91,6 +94,8 @@ public final class Profile {
         p.setupKey = o.optString("setup_key", "");
         p.controlUrl = o.optString("control_url", "");
         p.authKey = o.optString("auth_key", "");
+        // Before there was a choice, a key was used if there was one.
+        p.useKey = o.optBoolean("use_key", !(p.isNetbird() ? p.setupKey : p.authKey).isEmpty());
         p.account = o.has("account") ? o.getString("account") : null;
         p.sso = o.has("sso") ? o.getBoolean("sso") : null;
         JSONObject ov = o.optJSONObject("overrides");
@@ -109,10 +114,10 @@ public final class Profile {
         if (!hostname.isEmpty()) backend.put("hostname", hostname);
         if (isNetbird()) {
             if (!managementUrl.isEmpty()) backend.put("management_url", managementUrl);
-            if (!setupKey.isEmpty()) backend.put("setup_key", setupKey);
+            if (useKey && !setupKey.isEmpty()) backend.put("setup_key", setupKey);
         } else {
             if (!controlUrl.isEmpty()) backend.put("control_url", controlUrl);
-            if (!authKey.isEmpty()) backend.put("auth_key", authKey);
+            if (useKey && !authKey.isEmpty()) backend.put("auth_key", authKey);
         }
         JSONObject o = new JSONObject();
         o.put("id", id);

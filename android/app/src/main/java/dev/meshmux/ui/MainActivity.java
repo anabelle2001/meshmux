@@ -51,6 +51,12 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
 
     /** The profile whose login page is on its way, or null. */
     private String loggingIn;
+    /** The core was asked for that page; before, it wasn't ready. */
+    private boolean pageRequested;
+    /** The user chose to open the page although the rest of the internet is blocked. */
+    private boolean loginEvenIfBlocked;
+    /** The profile to log in to once "Block connections without VPN" is off, or null. */
+    private String loginWhenUnblocked;
 
     private Repository repo;
     private ProfileAdapter adapter;
@@ -114,7 +120,7 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         deviceMenu = new DeviceMenu(this, repo);
         dnsCard = new DnsCard(this, header.findViewById(R.id.dns_row));
         header.findViewById(R.id.exit_row).setOnClickListener(v -> chooseExitNode());
-        header.findViewById(R.id.blocked_fix).setOnClickListener(v -> showBlockedHelp(null));
+        header.findViewById(R.id.blocked_fix).setOnClickListener(v -> showBlockedHelp(null, null));
         mainSwitch.setOnClickListener(v -> {
             consentDeclined = false;
             repo.setEnabled(mainSwitch.isChecked());
@@ -179,6 +185,7 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         repo.exitNode().observe(this, x -> updateExit());
         repo.status().observe(this, s -> {
             adapter.setStatus(s);
+            continueLogin(s);
             updateConflicts();
             updateExit();
             updateBlocked();
@@ -335,16 +342,29 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         blocked = !exitActive && SystemVpn.blocksOtherTraffic();
         blockedBanner.setVisibility(blocked ? View.VISIBLE : View.GONE);
         blockedText.setText(repo.anyActive() ? R.string.blocked_text : R.string.blocked_text_off);
+        if (!blocked && loginWhenUnblocked != null) {
+            String id = loginWhenUnblocked;
+            loginWhenUnblocked = null;
+            startLogin(id, false);
+        }
     }
 
-    /** Walks through turning off "Block connections without VPN"; {@code login} continues a login. */
-    private void showBlockedHelp(Runnable login) {
+    /**
+     * Walks through turning off "Block connections without VPN".
+     *
+     * @param profile to log in to afterwards, or null
+     * @param anyway opens its login page in spite of the block
+     */
+    private void showBlockedHelp(String profile, Runnable anyway) {
         String steps = getString(R.string.blocked_steps);
         MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.blocked_title)
-                .setMessage(login == null ? steps : getString(R.string.blocked_login_steps) + steps)
-                .setPositiveButton(R.string.open_vpn_settings, (d, w) -> SystemVpn.openSettings(this));
-        if (login != null) b.setNeutralButton(R.string.login_anyway, (d, w) -> login.run());
+                .setMessage(profile == null ? steps : getString(R.string.blocked_login_steps) + steps)
+                .setPositiveButton(R.string.open_vpn_settings, (d, w) -> {
+                    loginWhenUnblocked = profile;
+                    SystemVpn.openSettings(this);
+                });
+        if (profile != null) b.setNeutralButton(R.string.login_anyway, (d, w) -> anyway.run());
         b.show();
     }
 
@@ -389,12 +409,25 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
     @Override
     public void onLogin(Profile p) {
         updateBlocked();
-        if (blocked) showBlockedHelp(() -> startLogin(p.id));
-        else startLogin(p.id);
+        if (blocked) showBlockedHelp(p.id, () -> startLogin(p.id, true));
+        else startLogin(p.id, false);
     }
 
-    private void startLogin(String id) {
+    private void startLogin(String id, boolean evenIfBlocked) {
         loggingIn = id;
+        loginEvenIfBlocked = evenIfBlocked;
+        pageRequested = false;
+        continueLogin(repo.status().getValue());
+    }
+
+    /** Asks for the login page once the profile wants one; it may have just been turned on. */
+    private void continueLogin(CoreStatus s) {
+        CoreStatus.ProfileStatus st = loggingIn == null || s == null ? null : s.get(loggingIn);
+        if (st == null || pageRequested) return;
+        if (st.connected()) loggingIn = null; // no login needed after all
+        if (!st.needsLogin()) return;
+        String id = loggingIn;
+        pageRequested = true;
         repo.login(id);
         handler.postDelayed(() -> {
             if (!id.equals(loggingIn)) return;
@@ -406,7 +439,11 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
     private void openLoginPage(Repository.LoginPage page) {
         if (page == null || !page.take() || !page.profile.equals(loggingIn)) return;
         loggingIn = null;
-        Browser.openLogin(this, page.url, page.code);
+        // Some systems turn the block on just when the VPN is first allowed.
+        updateBlocked();
+        Runnable open = () -> Browser.openLogin(this, page.url, page.code);
+        if (blocked && !loginEvenIfBlocked) showBlockedHelp(page.profile, open);
+        else open.run();
     }
 
     /** From the login notification. */

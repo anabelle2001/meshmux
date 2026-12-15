@@ -59,6 +59,13 @@ public final class CoreSession {
         return true;
     }
 
+    /** False if the session is closed and nothing was done. */
+    public synchronized boolean signOut(String profileId) {
+        if (handle == 0) return false;
+        MeshMux.signOut(handle, profileId);
+        return true;
+    }
+
     public synchronized void answerDnsInHost() {
         if (handle != 0) MeshMux.answerDnsInHost(handle);
     }

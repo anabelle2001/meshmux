@@ -78,6 +78,21 @@ public class ProfileStoreTest {
     }
 
     @Test
+    public void keyIsOnlyUsedIfChosen() throws Exception {
+        Profile p = new Profile();
+        p.id = "x";
+        p.setupKey = "KEY";
+        assertFalse(p.toCoreJson().toString().contains("KEY"));
+        p.useKey = true;
+        assertTrue(p.copy().toCoreJson().toString().contains("KEY"));
+        JSONObject old = p.toJson();
+        old.remove("use_key");
+        assertTrue("saved before there was a choice", Profile.fromJson(old).useKey);
+        old.put("setup_key", "");
+        assertFalse(Profile.fromJson(old).useKey);
+    }
+
+    @Test
     public void slotsAreNeverReused() throws Exception {
         ProfileStore s = open();
         Profile a = netbird(s, "a"), b = netbird(s, "b");

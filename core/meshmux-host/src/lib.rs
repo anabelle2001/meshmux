@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use meshmux::runtime::{Backend, Runtime};
-use meshmux::{Account, AddressPlan, Collision, Conflict, Engine, ExitNode, Kind, Mode, Peer, PeerOverride, ProfileConfig, VpnConfig};
+use meshmux::{Account, AddressPlan, Collision, Conflict, Engine, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig, VpnConfig};
 use meshmux_go::{EventSink, GoBackend};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -138,6 +138,8 @@ pub struct Controller {
     state_dir: PathBuf,
     factory: Box<BackendFactory>,
     notify: Box<dyn Fn(Value) + Send + Sync>,
+    /// The latest profile list, by id.
+    specs: Mutex<HashMap<String, ProfileSpec>>,
     running: Mutex<HashMap<String, Running>>,
     status: Mutex<HashMap<String, ProfileStatus>>,
     exit: Mutex<Option<ExitChoice>>,
@@ -177,6 +179,7 @@ impl Controller {
             state_dir: config.state_dir,
             factory,
             notify,
+            specs: Mutex::default(),
             running: Mutex::default(),
             status: Mutex::default(),
             exit: Mutex::default(),
@@ -193,6 +196,7 @@ impl Controller {
             .map(|s| ProfileConfig { id: s.id.clone(), kind: s.kind, label: s.label.clone(), mode: s.mode, slot: s.slot, overrides: s.overrides.clone() })
             .collect();
         self.runtime.engine_mut().set_profiles(configs).map_err(|e| format!("{e:?}"))?;
+        *self.specs.lock().unwrap() = specs.iter().map(|s| (s.id.clone(), s.clone())).collect();
 
         let mut stopped = Vec::new();
         let mut to_start = Vec::new();
@@ -415,6 +419,49 @@ impl Controller {
         });
     }
 
+    /// Logs a profile out but keeps it, in the background: it starts over
+    /// with no identity, so it needs a login again (or uses its key, if it
+    /// has one). Works on a profile that is off too.
+    pub fn sign_out(&self, id: &str) {
+        let Some(me) = self.me.upgrade() else { return };
+        let Some(spec) = self.specs.lock().unwrap().get(id).cloned() else { return };
+        let old = self.running.lock().unwrap().get(id).map(|r| r.backend.clone());
+        if old.is_some() {
+            self.set_state(id, "stopped", None);
+        }
+        std::thread::spawn(move || {
+            let id = spec.id.as_str();
+            let dir = me.state_dir.join(id);
+            let backend = match &old {
+                Some(b) => Some(b.clone()),
+                // One that isn't started, just to tell the server.
+                None if dir.exists() => (me.factory)(&me.runtime, id, &me.backend_config(&spec), Arc::new(Sink(Weak::new()))).ok(),
+                None => None,
+            };
+            if let Some(b) = backend {
+                let _ = b.logout(); // the local identity goes either way
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            let Some(old) = old else { return };
+            {
+                let mut running = me.running.lock().unwrap();
+                // Turned off or replaced meanwhile: that's taken care of.
+                if !running.get(id).is_some_and(|r| Arc::ptr_eq(&r.backend, &old)) {
+                    return;
+                }
+                running.remove(id);
+            }
+            me.runtime.remove_backend(id);
+            me.runtime.engine_mut().update_network(id, NetworkState::default());
+            let spec = me.specs.lock().unwrap().get(id).cloned();
+            if let Some(spec) = spec.filter(|s| s.mode != Mode::Off) {
+                me.start_backend(&spec);
+            }
+            me.apply_exit();
+            me.check_changes();
+        });
+    }
+
     pub fn status(&self) -> Value {
         let e = self.runtime.engine();
         let status = self.status.lock().unwrap();
@@ -571,6 +618,29 @@ mod tests {
         assert!(c.running.lock().unwrap().is_empty());
         sinks.lock().unwrap()[0].backend_event("a", &json!({ "type": "state", "state": "stopped" }));
         assert_eq!(c.status()["profiles"][0]["state"], "off");
+    }
+
+    #[test]
+    fn signing_out_starts_over() {
+        let (c, _, created, sinks) = controller();
+        c.set_profiles(vec![spec("so", Mode::On, 1, json!({}))]).unwrap();
+        let dir = c.state_dir.join("so");
+        std::fs::write(dir.join("key"), "x").unwrap();
+        let net = serde_json::from_value(json!({ "self_v4": "100.108.0.1", "peers": [], "account": { "sso": true } })).unwrap();
+        c.runtime.engine_mut().update_network("so", net);
+        sinks.lock().unwrap()[0].backend_event("so", &json!({ "type": "state", "state": "connected" }));
+        c.sign_out("so");
+        for _ in 0..200 {
+            if created.load(Ordering::Relaxed) == 2 && c.status()["profiles"][0]["state"] == "starting" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let p = &c.status()["profiles"][0];
+        assert_eq!(created.load(Ordering::Relaxed), 2, "a new client runs");
+        assert_eq!(p["state"], "starting");
+        assert!(p["account"].is_null() && p["address"].is_null(), "{p}");
+        assert!(!dir.join("key").exists(), "the identity is gone");
     }
 
     #[test]

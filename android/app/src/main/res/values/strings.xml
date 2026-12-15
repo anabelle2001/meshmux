@@ -3,7 +3,7 @@
     <string name="channel_service">VPN status</string>
     <string name="channel_login">Login requests</string>
     <string name="notification_running">Connected networks are reachable through the VPN.</string>
-    <string name="notification_login_title">Log in to %1$s</string>
+    <string name="notification_login_title">Sign in to %1$s</string>
     <string name="notification_login_text">Tap to open the login page.</string>
 
     <string name="native_missing">The networking core is missing from this build, so nothing can connect.\n(%1$s)</string>
@@ -21,7 +21,7 @@
     <string name="mode_off">Off</string>
     <string name="mode_qualified">Qualified</string>
     <string name="mode_on">On</string>
-    <string name="log_in">Log in</string>
+    <string name="log_in">Sign in</string>
     <string name="move_up">Move up</string>
     <string name="move_down">Move down</string>
     <string name="state_off">Off</string>
@@ -33,16 +33,14 @@
 
     <string name="title_add">Add profile</string>
     <string name="title_edit">Edit profile</string>
-    <string name="field_kind">Network</string>
     <string name="field_name">Display name</string>
     <string name="field_label">Label</string>
     <string name="field_label_help">Lowercase letters, digits and hyphens. Used in Qualified names.</string>
     <string name="field_hostname">Device name</string>
     <string name="field_management_url">Management URL</string>
-    <string name="field_setup_key">Setup key (optional)</string>
+    <string name="field_setup_key">Setup key</string>
     <string name="field_control_url">Control server URL (optional)</string>
-    <string name="field_auth_key">Auth key (optional)</string>
-    <string name="keys_help">Without a key you\'ll be asked to log in in the browser.</string>
+    <string name="field_auth_key">Auth key</string>
     <string name="qualified_example">In Qualified mode, peers are reachable as %1$s</string>
     <string name="save">Save</string>
     <string name="delete">Delete</string>
@@ -97,7 +95,7 @@
     <string name="blocked_steps">1. Tap \u201cOpen VPN settings\u201d below.\n2. Tap the gear next to meshmux.\n3. Turn off \u201cBlock connections without VPN\u201d. \u201cAlways-on VPN\u201d can stay on.\n4. Come back here.\n\nOnce you use an exit node, you can turn it back on: everything goes through meshmux then.</string>
     <string name="blocked_login_steps">The login page can\'t load while Android blocks connections outside the VPN.\n\n</string>
     <string name="open_vpn_settings">Open VPN settings</string>
-    <string name="login_anyway">Log in anyway</string>
+    <string name="login_anyway">Sign in anyway</string>
 
     <string name="connection_check">Connection check</string>
     <string name="connection_check_help">Leave meshmux on, open a website in your browser, then come back here. The numbers at the bottom update by themselves. Nothing here names your accounts or devices.</string>
@@ -113,19 +111,32 @@
     <string name="state_connected">Connected</string>
     <string name="state_failed">Can\'t connect</string>
     <string name="state_connecting">Connecting…</string>
-    <string name="state_needs_login">Needs login</string>
+    <string name="state_needs_login">Not signed in</string>
     <string name="configure">Configure</string>
     <string name="latency">%1$d ms</string>
     <string name="direct">direct connection</string>
     <string name="relayed">through a relay</string>
     <string name="latency_below_1">&lt; 1 ms</string>
 
-    <string name="account_sso">Signed in with SSO</string>
-    <string name="account_sso_expired">Signed out. Last signed in with SSO</string>
-    <string name="account_setup_key">Joined with a setup key</string>
-    <string name="account_auth_key">Joined with an auth key</string>
+    <string name="section_name">Name</string>
+    <string name="section_network">Network</string>
+    <string name="section_sign_in">Sign-in</string>
+    <string name="method_sso">SSO</string>
+    <string name="method_setup_key">Setup key</string>
+    <string name="method_auth_key">Auth key</string>
+    <string name="sign_in">Sign in</string>
+    <string name="sign_out">Sign out</string>
+    <string name="signed_in">Signed in with SSO</string>
+    <string name="signed_out">Not signed in</string>
+    <string name="joined_key">Joined with this key</string>
+    <string name="not_joined_key">Joins with this key once you save</string>
+    <string name="error_key_required">Required, or choose SSO</string>
+    <string name="sign_out_title">Sign out of %1$s?</string>
+    <string name="sign_out_message">This phone leaves the network until you sign in again. If your account isn\'t allowed to remove devices, it stays listed there as offline until an admin removes it.</string>
+    <string name="switch_title">Leave and join again?</string>
+    <string name="switch_message">To change how this phone signs in, it has to leave %1$s and join again as a new device.</string>
+    <string name="leave">Leave</string>
     <string name="account_address">This phone is %1$s</string>
-    <string name="key_unused">Not used: this phone is signed in with SSO.</string>
 
     <string name="dns_title">DNS for everything else</string>
     <string name="dns_none">None</string>

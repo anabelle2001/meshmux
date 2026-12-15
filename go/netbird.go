@@ -100,13 +100,45 @@ func (b *nbBackend) start() error {
 
 func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 	defer close(done)
-	i := b.inst
-	fail := func(err error) {
-		if ctx.Err() == nil {
-			i.setError(err)
+	// Once connected, NetBird reconnects by itself, but it gives up if the
+	// first attempt fails, e.g. because the phone has no internet yet.
+	wait := nbRetryFirst
+	for {
+		err := b.connect(ctx)
+		if ctx.Err() != nil || err == nil {
+			return
 		}
+		b.inst.setError(err)
+		if nbRefused(err) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, nbRetryMax)
 	}
+}
 
+const (
+	nbRetryFirst = 2 * time.Second
+	nbRetryMax   = 30 * time.Second
+)
+
+// nbRefused tells an answer that trying again won't change, like a setup key
+// that isn't valid, from not getting an answer.
+func nbRefused(err error) bool {
+	switch gstatus.Code(err) {
+	case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument:
+		return true
+	}
+	return false
+}
+
+// connect runs one client until ctx ends. An error means it never got going.
+func (b *nbBackend) connect(ctx context.Context) error {
+	i := b.inst
 	mtu := uint16(i.cfg.MTU)
 	lazy := false // connecting only on demand would leave peers' online state unknown
 	port := 0     // random: several instances share the host's UDP ports
@@ -133,8 +165,7 @@ func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 		// if management doesn't know the key yet.
 		key, err := ensureNetBirdIdentity(b.cfgPath(), i.cfg.ManagementURL)
 		if err != nil {
-			fail(fmt.Errorf("netbird identity: %w", err))
-			return
+			return fmt.Errorf("netbird identity: %w", err)
 		}
 		opts.PrivateKey = key
 	} else {
@@ -143,21 +174,18 @@ func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 
 	client, err := embed.New(opts)
 	if err != nil {
-		fail(fmt.Errorf("netbird: %w", err))
-		return
+		return fmt.Errorf("netbird: %w", err)
 	}
 
 	if interactive {
 		if err := b.loginInteractive(ctx, client); err != nil {
-			fail(fmt.Errorf("netbird login: %w", err))
-			return
+			return fmt.Errorf("netbird login: %w", err)
 		}
 		i.setState("starting")
 	}
 
 	if err := client.Start(ctx); err != nil {
-		fail(fmt.Errorf("netbird start: %w", err))
-		return
+		return fmt.Errorf("netbird start: %w", err)
 	}
 	i.setState("connected")
 	b.statusLoop(ctx, client)
@@ -167,6 +195,7 @@ func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 	if err := client.Stop(stopCtx); err != nil && !errors.Is(err, embed.ErrClientNotStarted) {
 		i.logf("stop: %v", err)
 	}
+	return nil
 }
 
 // ensureNetBirdIdentity returns the WireGuard private key stored in the

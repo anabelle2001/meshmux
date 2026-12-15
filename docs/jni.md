@@ -50,6 +50,12 @@ follows; open that page. Earlier pages may hold a code that was already used.
 Logs out and deletes the profile's state directory in the background. Call it
 before removing the profile.
 
+## `signOut(handle, id)`
+
+Logs out in the background but keeps the profile. If it isn't off it starts
+over without an identity: it ends up in `needs_login`, or joins again if it has
+a key.
+
 ## Events (`Listener.onEvent`)
 
 ```json

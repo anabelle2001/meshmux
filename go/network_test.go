@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	gstatus "google.golang.org/grpc/status"
 )
 
 // newInstance points unset scratch variables into its state dir, which for a
@@ -134,5 +139,14 @@ func TestNBLoginPageIsGivenOnce(t *testing.T) {
 	inst.loginWanted.Store(true)
 	if page.give() || len(events) != n+1 {
 		t.Error("the second request needs a new code")
+	}
+}
+
+func TestNetBirdRetriesUnlessRefused(t *testing.T) {
+	if nbRefused(fmt.Errorf("netbird start: %w", context.DeadlineExceeded)) {
+		t.Error("no answer is worth another try")
+	}
+	if !nbRefused(fmt.Errorf("netbird start: %w", gstatus.Error(codes.PermissionDenied, "setup key is invalid"))) {
+		t.Error("a bad key stays bad")
 	}
 }

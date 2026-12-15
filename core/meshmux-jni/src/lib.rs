@@ -215,6 +215,13 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_forget(mut env: JNIEnv, _: 
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_signOut(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
+    let Some(id) = read_string(&mut env, &id) else { return };
+    // SAFETY: as above.
+    unsafe { instance(handle) }.controller.sign_out(&id);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_status(mut env: JNIEnv, _: JClass, handle: jlong) -> jstring {
     // SAFETY: as above.
     let status = unsafe { instance(handle) }.controller.status();

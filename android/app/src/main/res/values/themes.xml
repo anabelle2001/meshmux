@@ -60,6 +60,21 @@
         <item name="android:textAppearance">?attr/textAppearanceBodyLarge</item>
     </style>
 
+    <style name="FormHeading" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingTop">16dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceTitleMedium</item>
+        <item name="android:textColor">?attr/colorPrimary</item>
+    </style>
+
+    <!-- A button in a group of choices. The chosen one stands out, also when it can't be changed. -->
+    <style name="Widget.MeshMux.Segment" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="backgroundTint">@color/segment_background</item>
+        <item name="android:textColor">@color/segment_text</item>
+    </style>
+
     <style name="LogText" parent="TextAppearance.Material3.BodySmall">
         <item name="android:textSize">11sp</item>
     </style>

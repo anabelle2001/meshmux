@@ -74,6 +74,9 @@ public final class MeshMux {
      */
     public static native void forget(long handle, String profileId);
 
+    /** Logs a profile out, in the background, but keeps it: it needs a login (or its key) again. */
+    public static native void signOut(long handle, String profileId);
+
     /**
      * Snapshot for the UI; see docs/jni.md.
      */
