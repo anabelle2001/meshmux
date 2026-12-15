@@ -16,7 +16,11 @@
 //!   such as `laptop.work.netbird6`, which resolve (AAAA only) to IPv6
 //!   addresses in a /64 that belongs to that profile alone. Packets are
 //!   translated to and from the network's IPv4 addresses statelessly
-//!   ([`siit`]). Qualified profiles never collide.
+//!   ([`siit`]). Qualified profiles never collide. A single device of an On
+//!   profile can be made Qualified too ([`PeerOverride`]).
+//!
+//! One profile of either kind may also be the device's way out to the internet
+//! ([`Engine::set_exit`](engine::Engine::set_exit)).
 //!
 //! The crate is layered so it can be reused outside the Android app:
 //!
@@ -35,5 +39,5 @@ pub mod siit;
 pub mod snat;
 
 pub use addr::{AddressPlan, Prefix};
-pub use engine::{Action, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, VpnConfig};
-pub use profile::{Kind, Mode, NetworkState, Peer, ProfileConfig};
+pub use engine::{Action, Collision, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, VpnConfig};
+pub use profile::{ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};

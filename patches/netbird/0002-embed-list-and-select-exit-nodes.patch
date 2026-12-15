@@ -1,0 +1,101 @@
+From: meshmux <meshmux@localhost>
+Subject: [PATCH] embed: list and select exit nodes
+
+The route manager already handles exit nodes, but embed.Client gives no
+access to it. Add ExitNodes and SelectExitNode. Selecting one makes
+WireGuard accept default-route traffic for its peer; what is written to the
+tunnel stays up to the embedding process.
+
+Also add PeerExpired, since Status merges peers with an expired login into
+the list without marking them.
+---
+diff --git a/client/embed/embed.go b/client/embed/embed.go
+index fc70914c7..690276c73 100644
+--- a/client/embed/embed.go
++++ b/client/embed/embed.go
+@@ -24,6 +24,7 @@ import (
+ 	"github.com/netbirdio/netbird/client/mdm"
+ 	nbssh "github.com/netbirdio/netbird/client/ssh"
+ 	"github.com/netbirdio/netbird/client/system"
++	"github.com/netbirdio/netbird/route"
+ 	"github.com/netbirdio/netbird/shared/management/domain"
+ 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
+ 	"github.com/netbirdio/netbird/util/capture"
+@@ -556,6 +557,77 @@ func (c *Client) Status() (peer.FullStatus, error) {
+ 	return c.recorder.GetFullStatus(), nil
+ }
+ 
++// PeerExpired reports whether management lists the peer as having an expired
++// login. Status includes such peers but doesn't tell them apart.
++func (c *Client) PeerExpired(pubKey string) bool {
++	_, err := c.recorder.GetPeer(pubKey)
++	return err != nil
++}
++
++// ExitNode is a default route offered by one or more peers.
++type ExitNode struct {
++	// ID is the route's network ID, for SelectExitNode.
++	ID string
++	// Peers are the public keys of the routing peers.
++	Peers    []string
++	Selected bool
++}
++
++// ExitNodes lists the exit nodes this client may use.
++func (c *Client) ExitNodes() ([]ExitNode, error) {
++	engine, err := c.getEngine()
++	if err != nil {
++		return nil, err
++	}
++	rm := engine.GetRouteManager()
++	if rm == nil {
++		return nil, ErrEngineNotStarted
++	}
++	selector := rm.GetRouteSelector()
++	routes := rm.GetClientRoutesWithNetID()
++	v6Pairs := route.V6ExitMergeSet(routes)
++	var nodes []ExitNode
++	for id, rs := range routes {
++		if _, paired := v6Pairs[id]; paired || len(rs) == 0 || rs[0].IsDynamic() || rs[0].Network.Bits() != 0 {
++			continue
++		}
++		n := ExitNode{ID: string(id), Selected: selector.IsSelected(id)}
++		for _, r := range rs {
++			n.Peers = append(n.Peers, r.Peer)
++		}
++		nodes = append(nodes, n)
++	}
++	return nodes, nil
++}
++
++// SelectExitNode routes default traffic written to the tunnel through the
++// given exit node, or through none if id is empty.
++func (c *Client) SelectExitNode(id string) error {
++	engine, err := c.getEngine()
++	if err != nil {
++		return err
++	}
++	rm := engine.GetRouteManager()
++	if rm == nil {
++		return ErrEngineNotStarted
++	}
++	if id != "" {
++		return rm.SelectRoutes([]route.NetID{route.NetID(id)}, true)
++	}
++	nodes, err := c.ExitNodes()
++	if err != nil {
++		return err
++	}
++	var ids []route.NetID
++	for _, n := range nodes {
++		ids = append(ids, route.NetID(n.ID))
++	}
++	if len(ids) == 0 {
++		return nil
++	}
++	return rm.DeselectRoutes(ids)
++}
++
+ // GetLatestSyncResponse returns the latest sync response from the management server.
+ func (c *Client) GetLatestSyncResponse() (*mgmProto.SyncResponse, error) {
+ 	engine, err := c.getEngine()

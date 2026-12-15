@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
@@ -27,9 +29,20 @@ type tsBackend struct {
 	srv    *tsnet.Server
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	pokeCh chan struct{}
 }
 
-func newTailscale(inst *instance) *tsBackend { return &tsBackend{inst: inst} }
+func newTailscale(inst *instance) *tsBackend {
+	return &tsBackend{inst: inst, pokeCh: make(chan struct{}, 1)}
+}
+
+func (b *tsBackend) poke() {
+	select {
+	case b.pokeCh <- struct{}{}:
+	default:
+	}
+}
 
 func (b *tsBackend) newServer(withTUN bool) *tsnet.Server {
 	i := b.inst
@@ -93,12 +106,11 @@ func (b *tsBackend) run(ctx context.Context, srv *tsnet.Server, done chan struct
 	}
 	defer w.Close()
 
-	poke := make(chan struct{}, 1)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		b.statusLoop(ctx, lc, poke)
+		b.statusLoop(ctx, lc)
 	}()
 	// No events after stop returns: it waits for done, which waits for this.
 	defer wg.Wait()
@@ -133,24 +145,21 @@ func (b *tsBackend) run(ctx context.Context, srv *tsnet.Server, done chan struct
 		}
 		if n.State != nil || n.LoginFinished != nil || n.SelfChange != nil ||
 			n.PeersChanged != nil || n.PeersRemoved != nil || n.PeerChangedPatch != nil {
-			select {
-			case poke <- struct{}{}:
-			default:
-			}
+			b.poke()
 		}
 	}
 }
 
 // statusLoop turns status snapshots into network events. It runs when the
 // bus reports a change, coalescing bursts, and every 30s as a safety net.
-func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client, poke <-chan struct{}) {
+func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-poke:
+		case <-b.pokeCh:
 			// Let a burst of notifications settle.
 			select {
 			case <-ctx.Done():
@@ -174,6 +183,9 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client, poke <-cha
 		if st.BackendState != ipn.Running.String() {
 			continue
 		}
+		if err := b.applyExitNode(ctx, lc); err != nil && ctx.Err() == nil {
+			b.inst.logf("exit node: %v", err)
+		}
 		n := &network{Prefixes: append([]string(nil), tailscalePrefixes...)}
 		if st.Self != nil {
 			for _, a := range st.Self.TailscaleIPs {
@@ -192,6 +204,12 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client, poke <-cha
 			if p.Name == "" {
 				p.Name = ps.HostName
 			}
+			online := ps.Online
+			p.Online = &online
+			if ps.ExitNodeOption {
+				name, _, _ := strings.Cut(p.Name, ".")
+				n.ExitNodes = append(n.ExitNodes, exitNode{ID: string(ps.ID), Name: name, Peers: []string{p.Name}})
+			}
 			for _, a := range ps.TailscaleIPs {
 				if a.Is4() && p.V4 == nil {
 					p.V4 = strp(a.String())
@@ -203,6 +221,25 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client, poke <-cha
 		}
 		b.inst.network(n)
 	}
+}
+
+// applyExitNode brings the node's preferences in line with the wanted exit
+// node. They persist in the state file, so "none" has to be applied too.
+func (b *tsBackend) applyExitNode(ctx context.Context, lc *local.Client) error {
+	want := tailcfg.StableNodeID(b.inst.wantedExitNode())
+	prefs, err := lc.GetPrefs(ctx)
+	if err != nil {
+		return err
+	}
+	if prefs.ExitNodeID == want && !prefs.ExitNodeIP.IsValid() {
+		return nil
+	}
+	_, err = lc.EditPrefs(ctx, &ipn.MaskedPrefs{
+		Prefs:         ipn.Prefs{ExitNodeID: want},
+		ExitNodeIDSet: true,
+		ExitNodeIPSet: true,
+	})
+	return err
 }
 
 // halt shuts the running server down, if any, and waits for it.

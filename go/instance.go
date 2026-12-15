@@ -42,6 +42,8 @@ type backend interface {
 	start() error
 	stop() error
 	logout() error
+	// poke makes a running client pick up a changed instance.exitNode soon.
+	poke()
 }
 
 type instance struct {
@@ -57,6 +59,21 @@ type instance struct {
 	lastState string
 	lastURL   string
 	lastNet   string
+
+	// exitNode is the wanted exit node's ID, or "" for none. Backends apply
+	// it whenever they are connected and it isn't in effect.
+	exitNode atomic.Value // string
+}
+
+func (i *instance) wantedExitNode() string {
+	id, _ := i.exitNode.Load().(string)
+	return id
+}
+
+func (i *instance) setExitNode(id string) error {
+	i.exitNode.Store(id)
+	i.be.poke()
+	return nil
 }
 
 var (

@@ -1,5 +1,6 @@
 //! Profiles: one account on one overlay network, and how it's exposed.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::addr::Prefix;
@@ -41,6 +42,19 @@ pub enum Mode {
     On,
 }
 
+/// What the user decided about one device of an On profile whose address is
+/// also used by another network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+pub enum PeerOverride {
+    /// Reach this device as if its profile were Qualified. It gives up its
+    /// own address, so the other network's device gets it.
+    Qualified,
+    /// Leave things as they are and stop warning.
+    Ignore,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProfileConfig {
@@ -53,6 +67,22 @@ pub struct ProfileConfig {
     /// Which /64 of the address plan the profile uses, `1..=0xffff`. Keep it
     /// stable so addresses don't change between runs.
     pub slot: u16,
+    /// Per-device decisions, keyed by [`Peer::name`]. Only used in On mode.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub overrides: BTreeMap<String, PeerOverride>,
+}
+
+/// A way out to the internet that a network offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ExitNode {
+    /// What the backend needs to select it. Opaque, and stable across runs.
+    pub id: String,
+    /// For display.
+    pub name: String,
+    /// Names of the peers that provide it; several for a redundant group.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub peers: Vec<String>,
 }
 
 /// A device on the overlay network.
@@ -66,6 +96,10 @@ pub struct Peer {
     pub v4: Option<Ipv4Addr>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub v6: Option<Ipv6Addr>,
+    /// `None` when the network doesn't say, e.g. a NetBird peer whose
+    /// connection is idle.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub online: Option<bool>,
 }
 
 impl Peer {
@@ -90,6 +124,7 @@ pub struct NetworkState {
     /// Networks routed to this backend in On mode, e.g. `100.64.0.0/10`.
     pub prefixes: Vec<Prefix>,
     pub peers: Vec<Peer>,
+    pub exit_nodes: Vec<ExitNode>,
 }
 
 impl NetworkState {
@@ -121,9 +156,9 @@ mod tests {
     #[test]
     fn short_name_strips_zone() {
         let net = NetworkState { domain: Some("tail1234.ts.net".into()), ..Default::default() };
-        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None };
+        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None, online: None };
         assert_eq!(net.short_name(&peer), "laptop");
-        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None };
+        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None, online: None };
         assert_eq!(net.short_name(&other), "nas");
     }
 

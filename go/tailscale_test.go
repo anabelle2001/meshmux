@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"tailscale.com/ipn"
 	"tailscale.com/net/netns"
 	"tailscale.com/net/packet"
 	"tailscale.com/tailcfg"
@@ -207,6 +208,58 @@ func TestTailscaleDataPath(t *testing.T) {
 			}
 		}
 		return false
+	})
+
+	// Exit node: B offers a default route, A picks it, and a packet for an
+	// internet address written into A's TUN comes out of B's.
+	defaults := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+	lcB, err := lookup(b).be.(*tsBackend).srv.LocalClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lcB.EditPrefs(t.Context(), &ipn.MaskedPrefs{
+		Prefs: ipn.Prefs{AdvertiseRoutes: defaults}, AdvertiseRoutesSet: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range control.AllNodes() {
+		if n.Addresses[0].Addr() == ipB {
+			control.SetSubnetRoutes(n.Key, defaults)
+		}
+	}
+	rec.waitFor(t, "B to be offered as an exit node", 30*time.Second, func() bool {
+		n := rec.lastNetwork(a)
+		return len(n.ExitNodes) == 1 && n.ExitNodes[0].Peers[0] == "node-b.tail-scale.ts.net"
+	})
+	internet := netip.MustParseAddr("93.184.216.34")
+	out := packet.Generate(packet.ICMP4Header{
+		IP4Header: packet.IP4Header{IPProto: ipproto.ICMPv4, Src: ipA, Dst: internet},
+		Type:      packet.ICMP4EchoRequest,
+	}, payload)
+	arrived := func() bool {
+		for _, p := range rec.packets[b] {
+			var q packet.Parsed
+			q.Decode(p)
+			if q.Src.Addr() == ipA && q.Dst.Addr() == internet {
+				return true
+			}
+		}
+		return false
+	}
+	lookup(a).pipe.Send(out)
+	time.Sleep(500 * time.Millisecond)
+	rec.mu.Lock()
+	early, exitID := arrived(), rec.lastNetwork(a).ExitNodes[0].ID
+	rec.mu.Unlock()
+	if early {
+		t.Error("internet traffic went to B before it was chosen as exit node")
+	}
+	if err := lookup(a).setExitNode(exitID); err != nil {
+		t.Fatal(err)
+	}
+	rec.waitFor(t, "internet traffic at the exit node", 30*time.Second, func() bool {
+		lookup(a).pipe.Send(out)
+		return arrived()
 	})
 
 	// Stop and start again on the same pipe: the new tsnet.Server opens a

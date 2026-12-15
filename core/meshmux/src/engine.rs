@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV6};
 use crate::addr::{AddressPlan, Prefix};
 use crate::dns::{self, Answer};
 use crate::packet::{self, PROTO_UDP};
-use crate::profile::{valid_label, Kind, Mode, NetworkState, ProfileConfig};
+use crate::profile::{valid_label, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};
 use crate::siit;
 use crate::snat::SourceNat;
 
@@ -65,6 +65,19 @@ pub enum ConflictReason {
     PeerAddresses { addrs: Vec<IpAddr> },
 }
 
+/// Another On profile's device with the same address as a given peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Collision {
+    /// The other device's profile.
+    pub profile: String,
+    /// The other device's [`Peer::name`].
+    pub peer: String,
+    pub addrs: Vec<IpAddr>,
+    /// Whether the shared addresses reach the other device, not this one.
+    pub other_wins: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfigError {
     DuplicateId(String),
@@ -83,6 +96,37 @@ impl Profile {
     fn active(&self) -> bool {
         self.config.mode != Mode::Off
     }
+
+    fn peer_override(&self, peer: &Peer) -> Option<PeerOverride> {
+        self.config.overrides.get(&peer.name).copied()
+    }
+
+    /// Whether a peer is reached through its Qualified address.
+    fn is_qualified(&self, peer: &Peer) -> bool {
+        match self.config.mode {
+            Mode::Off => false,
+            Mode::Qualified => true,
+            Mode::On => self.peer_override(peer) == Some(PeerOverride::Qualified),
+        }
+    }
+
+    /// The peers that use their own addresses on this device.
+    fn native_peers(&self) -> impl Iterator<Item = &Peer> {
+        self.net.peers.iter().filter(|p| self.config.mode == Mode::On && !self.is_qualified(p))
+    }
+
+    /// Whether an address is inside the overlay (not out on the internet).
+    fn knows(&self, ip: IpAddr) -> bool {
+        self.net.prefixes.iter().any(|p| p.contains(ip)) || self.net.peers.iter().any(|p| p.has_addr(ip))
+    }
+}
+
+/// Destinations that never belong on the far side of an exit node.
+fn stays_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_multicast() || a.is_broadcast() || a.is_link_local() || a.is_loopback() || a.is_unspecified(),
+        IpAddr::V6(a) => a.is_multicast() || (a.segments()[0] & 0xffc0) == 0xfe80 || a.is_loopback() || a.is_unspecified(),
+    }
 }
 
 pub struct Engine {
@@ -96,11 +140,13 @@ pub struct Engine {
     /// records, so without this it breaks on IPv4-only networks.
     pub aaaa_hint_route: bool,
     snat: SourceNat,
+    /// The profile that carries everything no profile claims.
+    exit: Option<String>,
 }
 
 impl Engine {
     pub fn new(plan: AddressPlan, mtu: u16) -> Self {
-        Self { plan, mtu, profiles: Vec::new(), aaaa_hint_route: true, snat: SourceNat::default() }
+        Self { plan, mtu, profiles: Vec::new(), aaaa_hint_route: true, snat: SourceNat::default(), exit: None }
     }
 
     pub fn plan(&self) -> &AddressPlan {
@@ -131,7 +177,7 @@ impl Engine {
             }
         }
         for p in &self.profiles {
-            if !configs.iter().any(|c| c.id == p.config.id && c.mode == Mode::On) {
+            if !configs.iter().any(|c| c.id == p.config.id && c.mode == p.config.mode) {
                 self.snat.forget(&p.config.id);
             }
         }
@@ -148,6 +194,30 @@ impl Engine {
             })
             .collect();
         Ok(())
+    }
+
+    /// Sends internet traffic through this profile, or directly (`None`).
+    /// Which of its peers is the exit is up to the profile's backend. Takes
+    /// effect once the profile has an address, and works in Qualified mode
+    /// too: only the overlay's own addresses are translated.
+    pub fn set_exit(&mut self, profile: Option<String>) {
+        if self.exit != profile {
+            if let Some(old) = &self.exit {
+                self.snat.forget(old);
+            }
+            self.exit = profile;
+        }
+    }
+
+    /// The exit profile, if it is ready to carry traffic.
+    fn exit_profile(&self) -> Option<&Profile> {
+        let id = self.exit.as_deref()?;
+        self.profiles.iter().find(|p| p.config.id == id && p.active() && (p.net.self_v4.is_some() || p.net.self_v6.is_some()))
+    }
+
+    /// Whether internet traffic currently goes through an exit node.
+    pub fn exit_active(&self) -> bool {
+        self.exit_profile().is_some()
     }
 
     pub fn profiles(&self) -> impl Iterator<Item = &ProfileConfig> {
@@ -176,27 +246,50 @@ impl Engine {
                 }
                 if let Some((slot, peer_v4)) = self.plan.split(dst) {
                     let p = self.profiles.iter().find(|p| p.config.slot == slot)?;
-                    if p.config.mode != Mode::Qualified {
+                    let reachable = match p.config.mode {
+                        Mode::Off => false,
+                        Mode::Qualified => true,
+                        Mode::On => p.net.peers.iter().any(|peer| peer.v4 == Some(peer_v4) && p.is_qualified(peer)),
+                    };
+                    if !reachable {
                         return None;
                     }
                     let me = p.net.self_v4?;
                     let out = siit::v6_to_v4(pkt, me, peer_v4, Some(self.mtu - 40))?;
                     return Some(Action::ToNetwork { profile: p.config.id.clone(), packet: out });
                 }
-                self.on_owner(IpAddr::V6(dst)).map(|p| self.forward(p, pkt))
+                if self.plan.prefix().contains(info.dst) {
+                    return None;
+                }
+                self.route(info.dst, pkt)
             }
-            IpAddr::V4(dst) => self.on_owner(IpAddr::V4(dst)).map(|p| self.forward(p, pkt)),
+            IpAddr::V4(_) => self.route(info.dst, pkt),
         }
+    }
+
+    fn route(&self, dst: IpAddr, pkt: &[u8]) -> Option<Action> {
+        if let Some(p) = self.on_owner(dst) {
+            return Some(self.forward(p, pkt));
+        }
+        let p = self.exit_profile()?;
+        let has_family = if dst.is_ipv4() { p.net.self_v4.is_some() } else { p.net.self_v6.is_some() };
+        // An address inside a Qualified overlay isn't an internet address.
+        (has_family && !stays_local(dst) && !p.knows(dst)).then(|| self.forward(p, pkt))
     }
 
     /// Routes a packet a backend received from its network.
     pub fn handle_network_packet(&self, id: &str, pkt: &[u8]) -> Option<Action> {
         let p = self.profiles.iter().find(|p| p.config.id == id)?;
-        match p.config.mode {
-            Mode::Off => None,
-            Mode::On => Some(Action::ToTun(self.snat.inbound(id, pkt).unwrap_or_else(|| pkt.to_vec()))),
-            Mode::Qualified => {
-                let info = packet::parse(pkt)?;
+        let info = packet::parse(pkt)?;
+        let from_internet = self.exit.as_deref() == Some(id) && !p.knows(info.src);
+        let translate = match p.config.mode {
+            Mode::Off => return None,
+            Mode::On => p.net.peers.iter().any(|peer| peer.has_addr(info.src) && p.is_qualified(peer)),
+            Mode::Qualified => !from_internet,
+        };
+        match translate {
+            false => Some(Action::ToTun(self.snat.inbound(id, pkt).unwrap_or_else(|| pkt.to_vec()))),
+            true => {
                 let (IpAddr::V4(src), IpAddr::V4(dst)) = (info.src, info.dst) else {
                     return None; // the profile's own IPv6 overlay isn't exposed
                 };
@@ -232,7 +325,7 @@ impl Engine {
             .map(Kind::qualified_suffix)
             .find(|s| name == *s || name.ends_with(&format!(".{s}")))?;
         // From here on the name is ours: never leak it upstream.
-        for p in self.profiles.iter().filter(|p| p.config.mode == Mode::Qualified) {
+        for p in self.profiles.iter().filter(|p| p.active()) {
             if p.config.kind.qualified_suffix() != suffix {
                 continue;
             }
@@ -241,7 +334,7 @@ impl Engine {
                 return Some(Answer::Addrs(Vec::new()));
             }
             let Some(host) = name.strip_suffix(&format!(".{zone}")) else { continue };
-            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer) == host);
+            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer) == host && p.is_qualified(peer));
             return Some(match peer.and_then(|peer| peer.v4) {
                 Some(v4) => Answer::Addrs(vec![IpAddr::V6(self.plan.synthesize(p.config.slot, v4))]),
                 None => Answer::NxDomain,
@@ -254,15 +347,17 @@ impl Engine {
     }
 
     fn resolve_on(&self, name: &str) -> Option<Answer> {
-        for p in self.profiles.iter().filter(|p| p.config.mode == Mode::On) {
-            let Some(domain) = p.net.domain.as_deref() else { continue };
-            if !(name == domain || name.ends_with(&format!(".{domain}"))) {
-                continue;
-            }
-            if let Some(peer) = p.net.peers.iter().find(|peer| peer.name.trim_end_matches('.') == name) {
-                let addrs = peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)).collect();
-                return Some(Answer::Addrs(addrs));
-            }
+        let named = |peer: &&Peer| peer.name.trim_end_matches('.').eq_ignore_ascii_case(name);
+        let on = || self.profiles.iter().filter(|p| p.config.mode == Mode::On);
+        if let Some(peer) = on().find_map(|p| p.native_peers().find(named)) {
+            let addrs = peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)).collect();
+            return Some(Answer::Addrs(addrs));
+        }
+        // A device the user made Qualified keeps its own name too, unless
+        // another network uses that name.
+        if let Some((p, peer)) = on().find_map(|p| p.net.peers.iter().find(named).map(|peer| (p, peer))) {
+            let addr = peer.v4.map(|v4| IpAddr::V6(self.plan.synthesize(p.config.slot, v4)));
+            return Some(Answer::Addrs(addr.into_iter().collect()));
         }
         None // not a known peer: the zone may also hold public names, so ask upstream
     }
@@ -306,7 +401,7 @@ impl Engine {
     /// the most specific routed prefix. Ties go to the earlier profile.
     fn on_owner(&self, ip: IpAddr) -> Option<&Profile> {
         let on = || self.profiles.iter().filter(|p| p.config.mode == Mode::On);
-        if let Some(p) = on().find(|p| p.net.peers.iter().any(|peer| peer.has_addr(ip))) {
+        if let Some(p) = on().find(|p| p.native_peers().any(|peer| peer.has_addr(ip))) {
             return Some(p);
         }
         let mut best: Option<(&Profile, u8)> = None;
@@ -327,29 +422,37 @@ impl Engine {
         if self.aaaa_hint_route {
             routes.push(Prefix::host(IpAddr::V6(Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0))));
         }
+        let exit = self.exit_profile();
         for p in self.profiles.iter().filter(|p| p.active()) {
-            match p.config.mode {
-                Mode::Qualified => {
-                    if let Some(v4) = p.net.self_v4 {
-                        let addr = IpAddr::V6(self.plan.synthesize(p.config.slot, v4));
-                        addresses.push(InterfaceAddress { addr, prefix_len: 64 });
+            let qualified = p.config.mode == Mode::Qualified || p.net.peers.iter().any(|peer| p.is_qualified(peer));
+            if let Some(v4) = p.net.self_v4.filter(|_| qualified) {
+                let addr = IpAddr::V6(self.plan.synthesize(p.config.slot, v4));
+                addresses.push(InterfaceAddress { addr, prefix_len: 64 });
+            }
+            // The exit profile needs its real addresses even when Qualified:
+            // internet traffic leaves with them.
+            if p.config.mode == Mode::On || exit.is_some_and(|e| e.config.id == p.config.id) {
+                for addr in p.net.self_v4.map(IpAddr::V4).into_iter().chain(p.net.self_v6.map(IpAddr::V6)) {
+                    let prefix_len = if addr.is_ipv4() { 32 } else { 128 };
+                    let a = InterfaceAddress { addr, prefix_len };
+                    if !addresses.contains(&a) {
+                        addresses.push(a);
                     }
                 }
-                Mode::On => {
-                    for addr in p.net.self_v4.map(IpAddr::V4).into_iter().chain(p.net.self_v6.map(IpAddr::V6)) {
-                        let prefix_len = if addr.is_ipv4() { 32 } else { 128 };
-                        let a = InterfaceAddress { addr, prefix_len };
-                        if !addresses.contains(&a) {
-                            addresses.push(a);
-                        }
-                    }
-                    for prefix in &p.net.prefixes {
-                        if !routes.contains(prefix) {
-                            routes.push(*prefix);
-                        }
+            }
+            if p.config.mode == Mode::On {
+                for prefix in &p.net.prefixes {
+                    if !routes.contains(prefix) {
+                        routes.push(*prefix);
                     }
                 }
-                Mode::Off => {}
+            }
+        }
+        if exit.is_some() {
+            // Both families, even if the exit only carries IPv4: otherwise
+            // IPv6 would quietly go around it.
+            for any in [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED)] {
+                routes.push(Prefix::new(any, 0).expect("0 is a valid length"));
             }
         }
         VpnConfig { mtu: self.mtu, addresses, routes, dns_servers: vec![IpAddr::V6(self.plan.dns_server())] }
@@ -370,9 +473,10 @@ impl Engine {
                     }
                 }
                 let mut addrs = Vec::new();
-                for peer in &b.net.peers {
+                let undecided = |p: &Profile, peer: &Peer| p.peer_override(peer) != Some(PeerOverride::Ignore);
+                for peer in b.native_peers().filter(|peer| undecided(b, peer)) {
                     for addr in peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)) {
-                        if a.net.peers.iter().any(|pa| pa.has_addr(addr)) && !addrs.contains(&addr) {
+                        if a.native_peers().any(|pa| pa.has_addr(addr) && undecided(a, pa)) && !addrs.contains(&addr) {
                             addrs.push(addr);
                         }
                     }
@@ -384,6 +488,44 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// Other On profiles' devices that share an address with this peer.
+    /// Reported even if the user chose to ignore them (see
+    /// [`ProfileConfig::overrides`]).
+    pub fn collisions(&self, id: &str, peer: &Peer) -> Vec<Collision> {
+        let Some(at) = self.profiles.iter().position(|p| p.config.id == id) else { return Vec::new() };
+        let me = &self.profiles[at];
+        if me.config.mode != Mode::On || me.is_qualified(peer) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, p) in self.profiles.iter().enumerate().filter(|(i, _)| *i != at) {
+            for other in p.native_peers() {
+                let addrs: Vec<IpAddr> = other
+                    .v4
+                    .map(IpAddr::V4)
+                    .into_iter()
+                    .chain(other.v6.map(IpAddr::V6))
+                    .filter(|a| peer.has_addr(*a))
+                    .collect();
+                if !addrs.is_empty() {
+                    out.push(Collision { profile: p.config.id.clone(), peer: other.name.clone(), addrs, other_wins: i < at });
+                }
+            }
+        }
+        out
+    }
+
+    /// The IPv6 address a peer has (or would have) when reached as Qualified.
+    pub fn qualified_address(&self, id: &str, peer: &Peer) -> Option<Ipv6Addr> {
+        let p = self.profiles.iter().find(|p| p.config.id == id)?;
+        peer.v4.map(|v4| self.plan.synthesize(p.config.slot, v4))
+    }
+
+    /// Whether a peer is currently reached through its Qualified address.
+    pub fn peer_is_qualified(&self, id: &str, peer: &Peer) -> bool {
+        self.profiles.iter().any(|p| p.config.id == id && p.is_qualified(peer))
     }
 
     /// The profile's own address as the device sees it, for display.
@@ -415,11 +557,11 @@ mod tests {
     }
 
     fn profile(id: &str, kind: Kind, label: &str, mode: Mode, slot: u16) -> ProfileConfig {
-        ProfileConfig { id: id.into(), kind, label: label.into(), mode, slot }
+        ProfileConfig { id: id.into(), kind, label: label.into(), mode, slot, overrides: Default::default() }
     }
 
     fn peer(name: &str, v4: &str) -> Peer {
-        Peer { name: name.into(), v4: Some(v4.parse().unwrap()), v6: None }
+        Peer { name: name.into(), v4: Some(v4.parse().unwrap()), v6: None, online: None }
     }
 
     /// Two NetBird Cloud accounts with clashing addresses, plus a tailnet.
@@ -564,5 +706,88 @@ mod tests {
         assert_eq!(e.set_profiles(vec![p("a", "x", 1), p("b", "x", 2)]), Err(ConfigError::DuplicateLabel("x".into())));
         assert_eq!(e.set_profiles(vec![p("a", "X", 1)]), Err(ConfigError::InvalidLabel("X".into())));
         assert_eq!(e.set_profiles(vec![p("a", "x", 0)]), Err(ConfigError::ReservedSlot));
+    }
+
+    fn with_override(modes: [Mode; 3], o: PeerOverride) -> Engine {
+        let mut e = engine(modes);
+        let mut configs: Vec<ProfileConfig> = e.profiles().cloned().collect();
+        configs[0].overrides.insert("laptop.netbird.cloud".into(), o);
+        e.set_profiles(configs).unwrap();
+        e
+    }
+
+    fn sent(e: &Engine, pkt: &[u8]) -> Option<(String, packet::IpInfo)> {
+        match e.handle_tun_packet(pkt)? {
+            Action::ToNetwork { profile, packet } => Some((profile, packet::parse(&packet).unwrap())),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_device_made_qualified_gives_up_its_address() {
+        let e = with_override([Mode::On, Mode::On, Mode::Off], PeerOverride::Qualified);
+        let me: Ipv4Addr = "100.108.0.1".parse().unwrap();
+        let laptop: Ipv4Addr = "100.108.0.2".parse().unwrap();
+        // The shared address now reaches the lower-priority profile's laptop.
+        assert_eq!(sent(&e, &ping_v4(me, laptop, 8)).unwrap().0, "b");
+        // This one answers on its Qualified address, by its Qualified name.
+        let q = e.plan().synthesize(1, laptop);
+        assert_eq!(answers(ask(&e, "laptop.work.netbird6", TYPE_AAAA)).1, vec![IpAddr::V6(q)]);
+        let (profile, info) = sent(&e, &tcp_syn_v6(e.plan().synthesize(1, me), q)).unwrap();
+        assert_eq!((profile.as_str(), info.dst), ("a", IpAddr::V4(laptop)));
+        // Replies are translated, and the tunnel has an address to receive them.
+        let Some(Action::ToTun(back)) = e.handle_network_packet("a", &ping_v4(laptop, me, 0)) else { panic!() };
+        assert_eq!(packet::parse(&back).unwrap().src, IpAddr::V6(q));
+        assert!(e.vpn_config().addresses.iter().any(|a| a.addr == IpAddr::V6(e.plan().synthesize(1, me))));
+        // Other devices of the profile aren't exposed that way.
+        let other = e.plan().synthesize(1, "100.108.0.77".parse().unwrap());
+        assert_eq!(e.handle_tun_packet(&tcp_syn_v6(e.plan().host_address(), other)), None);
+        assert!(!e.conflicts().iter().any(|c| matches!(c.reason, ConflictReason::PeerAddresses { .. })));
+    }
+
+    #[test]
+    fn collisions_name_the_other_device() {
+        let e = with_override([Mode::On, Mode::On, Mode::Off], PeerOverride::Ignore);
+        let laptop = peer("laptop.netbird.cloud", "100.108.0.2");
+        let a = e.collisions("a", &laptop);
+        assert_eq!((a[0].profile.as_str(), a[0].other_wins), ("b", false));
+        assert!(e.collisions("b", &laptop)[0].other_wins);
+        assert!(!e.conflicts().iter().any(|c| matches!(c.reason, ConflictReason::PeerAddresses { .. })), "ignored");
+        assert!(engine([Mode::On, Mode::Qualified, Mode::Off]).collisions("a", &laptop).is_empty());
+    }
+
+    #[test]
+    fn exit_node_carries_internet_traffic_from_any_mode() {
+        for mode in [Mode::On, Mode::Qualified] {
+            let mut e = engine([mode, Mode::Off, Mode::On]);
+            let me: Ipv4Addr = "100.90.0.1".parse().unwrap(); // the OS picked profile c's address
+            let site: Ipv4Addr = "93.184.216.34".parse().unwrap();
+            assert_eq!(e.handle_tun_packet(&ping_v4(me, site, 8)), None);
+            assert!(!e.vpn_config().routes.iter().any(|r| r.prefix_len() == 0));
+
+            e.set_exit(Some("a".into()));
+            let (profile, info) = sent(&e, &ping_v4(me, site, 8)).unwrap();
+            assert_eq!((profile.as_str(), info.src), ("a", "100.108.0.1".parse().unwrap()));
+            let Some(Action::ToTun(back)) = e.handle_network_packet("a", &ping_v4(site, "100.108.0.1".parse().unwrap(), 0)) else { panic!() };
+            let info = packet::parse(&back).unwrap();
+            assert_eq!((info.src, info.dst), (IpAddr::V4(site), IpAddr::V4(me)), "native, back to the sender");
+            let cfg = e.vpn_config();
+            assert_eq!(cfg.routes.iter().filter(|r| r.prefix_len() == 0).count(), 2);
+            assert!(cfg.addresses.iter().any(|a| a.addr == "100.108.0.1".parse::<IpAddr>().unwrap()));
+            // Other networks and local traffic keep their own paths.
+            assert_eq!(sent(&e, &ping_v4(me, "100.90.0.5".parse().unwrap(), 8)).unwrap().0, "c");
+            assert_eq!(e.handle_tun_packet(&ping_v4(me, "224.0.0.251".parse().unwrap(), 8)), None);
+        }
+    }
+
+    #[test]
+    fn exit_node_waits_for_its_network() {
+        let mut e = engine([Mode::Off, Mode::On, Mode::Off]);
+        e.set_exit(Some("a".into()));
+        assert!(!e.exit_active(), "profile is off");
+        e.set_exit(Some("b".into()));
+        assert!(e.exit_active());
+        e.update_network("b", NetworkState::default());
+        assert!(!e.exit_active(), "no address yet");
     }
 }

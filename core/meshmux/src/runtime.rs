@@ -232,7 +232,7 @@ mod tests {
                 kind: Kind::NetBird,
                 label: "work".into(),
                 mode: Mode::On,
-                slot: 1,
+                slot: 1, overrides: Default::default(),
             }])
             .unwrap();
         engine.update_network(
@@ -240,7 +240,7 @@ mod tests {
             NetworkState {
                 self_v4: Some("100.108.0.1".parse().unwrap()),
                 domain: Some("netbird.cloud".into()),
-                peers: vec![Peer { name: "laptop.netbird.cloud".into(), v4: Some("100.108.0.2".parse().unwrap()), v6: None }],
+                peers: vec![Peer { name: "laptop.netbird.cloud".into(), v4: Some("100.108.0.2".parse().unwrap()), v6: None, online: None }],
                 ..Default::default()
             },
         );

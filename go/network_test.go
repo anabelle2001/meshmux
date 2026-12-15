@@ -2,20 +2,58 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
+	"time"
 )
+
+// newInstance points unset scratch variables into its state dir, which for a
+// test is gone before the next one runs.
+func TestMain(m *testing.M) {
+	for _, env := range []string{"TMPDIR", "XDG_CACHE_HOME"} {
+		if os.Getenv(env) == "" {
+			os.Setenv(env, os.TempDir())
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestNBOnline(t *testing.T) {
+	str := func(b *bool) string {
+		if b == nil {
+			return "unknown"
+		}
+		return map[bool]string{true: "online", false: "offline"}[*b]
+	}
+	for _, c := range []struct {
+		status  string
+		expired bool
+		in      time.Duration
+		want    string
+	}{
+		{"Connected", false, 0, "online"},
+		{"Connecting", false, time.Second, "unknown"},
+		{"Connecting", false, time.Minute, "offline"},
+		{"Idle", false, time.Hour, "unknown"},
+		{"Idle", true, 0, "offline"},
+	} {
+		if got := str(nbOnline(c.status, c.expired, c.in)); got != c.want {
+			t.Errorf("%s (expired=%v, %v): %s, want %s", c.status, c.expired, c.in, got, c.want)
+		}
+	}
+}
 
 func TestNetBirdNetwork(t *testing.T) {
 	n := nbNetwork("100.92.1.2/16", "fd00:1234:5678::2/64", "pixel.netbird.cloud", []nbPeer{
-		{FQDN: "laptop.netbird.cloud", IP: "100.92.7.7", Routes: []string{"10.1.0.0/16", "0.0.0.0/0", "*.corp.example"}},
+		{FQDN: "laptop.netbird.cloud", IP: "100.92.7.7", Online: new(bool), Routes: []string{"10.1.0.0/16", "0.0.0.0/0", "*.corp.example"}},
 		{FQDN: "nas.netbird.cloud.", IP: "100.92.3.3/32", IPv6: "fd00:1234:5678::3"},
 	})
 	n.normalize()
 	got, _ := json.Marshal(n)
 	want := `{"self_v4":"100.92.1.2","self_v6":"fd00:1234:5678::2","domain":"netbird.cloud",` +
 		`"prefixes":["10.1.0.0/16","100.92.0.0/16","fd00:1234:5678::/64"],` +
-		`"peers":[{"name":"laptop.netbird.cloud","v4":"100.92.7.7","v6":null},` +
-		`{"name":"nas.netbird.cloud","v4":"100.92.3.3","v6":"fd00:1234:5678::3"}]}`
+		`"peers":[{"name":"laptop.netbird.cloud","v4":"100.92.7.7","v6":null,"online":false},` +
+		`{"name":"nas.netbird.cloud","v4":"100.92.3.3","v6":"fd00:1234:5678::3","online":null}],"exit_nodes":[]}`
 	if string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
@@ -25,7 +63,7 @@ func TestNetBirdNetworkEmpty(t *testing.T) {
 	n := nbNetwork("", "", "", nil)
 	n.normalize()
 	got, _ := json.Marshal(n)
-	want := `{"self_v4":null,"self_v6":null,"domain":null,"prefixes":["100.64.0.0/10"],"peers":[]}`
+	want := `{"self_v4":null,"self_v6":null,"domain":null,"prefixes":["100.64.0.0/10"],"peers":[],"exit_nodes":[]}`
 	if string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

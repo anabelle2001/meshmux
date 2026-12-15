@@ -2,13 +2,13 @@
 //! profile bookkeeping, backend lifecycles, status, and change
 //! notifications. Platform-free so it can be tested anywhere.
 
-use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use meshmux::runtime::{Backend, Runtime};
-use meshmux::{AddressPlan, Conflict, Engine, Kind, Mode, ProfileConfig, VpnConfig};
+use meshmux::{AddressPlan, Collision, Conflict, Engine, ExitNode, Kind, Mode, Peer, PeerOverride, ProfileConfig, VpnConfig};
 use meshmux_go::{EventSink, GoBackend};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,6 +34,43 @@ pub struct ProfileSpec {
     pub slot: u16,
     #[serde(default)]
     pub backend: Value,
+    /// See [`ProfileConfig::overrides`].
+    #[serde(default)]
+    pub overrides: BTreeMap<String, PeerOverride>,
+}
+
+/// The exit node for the whole device.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ExitChoice {
+    /// Profile id.
+    pub profile: String,
+    /// [`ExitNode::id`] within that profile's network.
+    pub node: String,
+}
+
+/// One device on a profile's network, and how to reach it from here.
+#[derive(Serialize, Clone)]
+struct Device {
+    /// The network's own name for it; the key for overrides.
+    id: String,
+    /// Short name for display.
+    name: String,
+    /// `null` when the network can't tell.
+    online: Option<bool>,
+    /// Name and addresses that work from here, given the profile's mode.
+    dns: String,
+    v4: Option<Ipv4Addr>,
+    v6: Option<Ipv6Addr>,
+    /// Its addresses inside its own network, whether or not they work here.
+    network_v4: Option<Ipv4Addr>,
+    network_v6: Option<Ipv6Addr>,
+    /// Name it has, or would have, as a Qualified device.
+    qualified_name: String,
+    /// Whether it is reached as Qualified, by mode or by override.
+    qualified: bool,
+    #[serde(rename = "override")]
+    decision: Option<PeerOverride>,
+    collisions: Vec<Collision>,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -44,9 +81,8 @@ struct ProfileStatus {
     login_url: Option<String>,
     error: Option<String>,
     peers: usize,
-    /// How to reach each peer from this device: `<peer>.<label>.<suffix>` in
-    /// Qualified mode, the network's own name otherwise.
-    peer_names: Vec<String>,
+    devices: Vec<Device>,
+    exit_nodes: Vec<ExitNode>,
     /// DNS zone of the network's own names, e.g. `netbird.cloud`.
     domain: Option<String>,
 }
@@ -58,6 +94,8 @@ pub type BackendFactory =
 pub trait StartableBackend: Backend {
     fn start(&self) -> Result<(), String>;
     fn logout(&self) -> Result<(), String>;
+    /// See [`GoBackend::set_exit_node`].
+    fn set_exit_node(&self, id: &str) -> Result<(), String>;
 }
 
 impl StartableBackend for GoBackend {
@@ -66,6 +104,9 @@ impl StartableBackend for GoBackend {
     }
     fn logout(&self) -> Result<(), String> {
         GoBackend::logout(self)
+    }
+    fn set_exit_node(&self, id: &str) -> Result<(), String> {
+        GoBackend::set_exit_node(self, id)
     }
 }
 
@@ -85,6 +126,7 @@ pub struct Controller {
     notify: Box<dyn Fn(Value) + Send + Sync>,
     running: Mutex<HashMap<String, Running>>,
     status: Mutex<HashMap<String, ProfileStatus>>,
+    exit: Mutex<Option<ExitChoice>>,
     last_vpn: Mutex<VpnConfig>,
     last_conflicts: Mutex<Vec<Conflict>>,
     me: Weak<Controller>,
@@ -123,6 +165,7 @@ impl Controller {
             notify,
             running: Mutex::default(),
             status: Mutex::default(),
+            exit: Mutex::default(),
             last_vpn: Mutex::new(initial_vpn),
             last_conflicts: Mutex::default(),
             me: me.clone(),
@@ -133,7 +176,7 @@ impl Controller {
     pub fn set_profiles(&self, specs: Vec<ProfileSpec>) -> Result<(), String> {
         let configs = specs
             .iter()
-            .map(|s| ProfileConfig { id: s.id.clone(), kind: s.kind, label: s.label.clone(), mode: s.mode, slot: s.slot })
+            .map(|s| ProfileConfig { id: s.id.clone(), kind: s.kind, label: s.label.clone(), mode: s.mode, slot: s.slot, overrides: s.overrides.clone() })
             .collect();
         self.runtime.engine_mut().set_profiles(configs).map_err(|e| format!("{e:?}"))?;
 
@@ -165,8 +208,42 @@ impl Controller {
         for s in to_start {
             self.start_backend(&s);
         }
+        self.apply_exit();
         self.check_changes();
         Ok(())
+    }
+
+    /// Sends internet traffic through an exit node, or directly (`None`).
+    /// The choice is kept while its profile is off or disconnected.
+    pub fn set_exit_node(&self, choice: Option<ExitChoice>) -> Result<(), String> {
+        let previous = std::mem::replace(&mut *self.exit.lock().unwrap(), choice.clone());
+        let mut result = Ok(());
+        for (id, b) in self.backends() {
+            let wanted = choice.as_ref().filter(|c| c.profile == id);
+            if wanted.is_some() || previous.as_ref().is_some_and(|c| c.profile == id) {
+                result = result.and(b.set_exit_node(wanted.map_or("", |c| &c.node)));
+            }
+        }
+        self.apply_exit();
+        self.check_changes();
+        result
+    }
+
+    fn backends(&self) -> Vec<(String, Arc<dyn StartableBackend>)> {
+        self.running.lock().unwrap().iter().map(|(id, r)| (id.clone(), r.backend.clone())).collect()
+    }
+
+    /// Tells the engine which profile is the exit. While that profile waits
+    /// for a login, traffic goes out directly: otherwise the browser couldn't
+    /// reach the login page. In any other trouble it stays blocked rather
+    /// than silently leaving another way.
+    fn apply_exit(&self) {
+        let profile = self.exit.lock().unwrap().as_ref().map(|c| c.profile.clone());
+        let usable = profile.filter(|id| {
+            self.running.lock().unwrap().contains_key(id)
+                && self.status.lock().unwrap().get(id).is_some_and(|s| s.state != "needs_login")
+        });
+        self.runtime.engine_mut().set_exit(usable);
     }
 
     fn backend_config(&self, s: &ProfileSpec) -> Value {
@@ -192,6 +269,11 @@ impl Controller {
                 self.runtime.set_backend(&s.id, backend.clone());
                 self.running.lock().unwrap().insert(s.id.clone(), Running { backend: backend.clone(), config: cfg });
                 self.set_state(&s.id, "starting", None);
+                // Also when there is none: the client may remember an old one.
+                let node = self.exit.lock().unwrap().as_ref().filter(|c| c.profile == s.id).map_or(String::new(), |c| c.node.clone());
+                if let Err(e) = backend.set_exit_node(&node) {
+                    self.set_state(&s.id, "error", Some(e));
+                }
                 if let Err(e) = backend.start() {
                     self.set_state(&s.id, "error", Some(e));
                 }
@@ -231,6 +313,8 @@ impl Controller {
                 _ => {}
             }
         }
+        self.apply_exit();
+        self.check_changes();
         (self.notify)(json!({ "type": "profile", "id": profile, "event": event }));
     }
 
@@ -289,21 +373,26 @@ impl Controller {
                 st.address = e.display_address(&p.id);
                 st.peers = e.network(&p.id).map_or(0, |n| n.peers.len());
                 st.domain = e.network(&p.id).and_then(|n| n.domain.clone());
-                st.peer_names = e.network(&p.id).map_or_else(Vec::new, |n| {
-                    n.peers
-                        .iter()
-                        .map(|peer| match p.mode {
-                            Mode::Qualified => {
-                                format!("{}.{}.{}", n.short_name(peer), p.label, p.kind.qualified_suffix())
-                            }
-                            _ => peer.name.trim_end_matches('.').to_owned(),
-                        })
-                        .collect()
-                });
+                if let Some(n) = e.network(&p.id).filter(|_| p.mode != Mode::Off) {
+                    st.devices = n.peers.iter().map(|peer| device(&e, p, n.short_name(peer), peer)).collect();
+                    st.exit_nodes = n.exit_nodes.clone();
+                }
                 st
             })
             .collect();
-        json!({ "profiles": profiles, "conflicts": e.conflicts() })
+        let exit = self.exit.lock().unwrap().as_ref().map(|c| {
+            let node = e.network(&c.profile).and_then(|n| n.exit_nodes.iter().find(|x| x.id == c.node));
+            json!({
+                "profile": c.profile,
+                "node": c.node,
+                "name": node.map(|n| n.name.clone()),
+                // Internet traffic is being sent into this network.
+                "active": e.exit_active(),
+                // The network still has this exit node.
+                "offered": node.is_some(),
+            })
+        });
+        json!({ "profiles": profiles, "conflicts": e.conflicts(), "exit_node": exit })
     }
 
     /// Stops all backends and the TUN.
@@ -313,6 +402,26 @@ impl Controller {
             self.runtime.remove_backend(&id);
         }
         self.runtime.detach_tun();
+    }
+}
+
+fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer) -> Device {
+    let qualified = e.peer_is_qualified(&p.id, peer);
+    let qualified_name = format!("{short}.{}.{}", p.label, p.kind.qualified_suffix());
+    let own_name = peer.name.trim_end_matches('.').to_owned();
+    Device {
+        id: peer.name.clone(),
+        name: short.to_owned(),
+        online: peer.online,
+        dns: if qualified { qualified_name.clone() } else { own_name },
+        v4: peer.v4.filter(|_| !qualified),
+        v6: if qualified { e.qualified_address(&p.id, peer) } else { peer.v6 },
+        network_v4: peer.v4,
+        network_v6: peer.v6,
+        qualified_name,
+        qualified,
+        decision: p.overrides.get(&peer.name).copied(),
+        collisions: e.collisions(&p.id, peer),
     }
 }
 
@@ -333,6 +442,9 @@ mod tests {
             Ok(())
         }
         fn logout(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_exit_node(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
     }
@@ -359,7 +471,7 @@ mod tests {
     }
 
     fn spec(id: &str, mode: Mode, slot: u16, backend: Value) -> ProfileSpec {
-        ProfileSpec { id: id.into(), kind: Kind::NetBird, label: id.into(), mode, slot, backend }
+        ProfileSpec { id: id.into(), kind: Kind::NetBird, label: id.into(), mode, slot, backend, overrides: BTreeMap::new() }
     }
 
     #[test]
@@ -398,6 +510,59 @@ mod tests {
         assert_eq!(c.status()["profiles"][0]["login_url"], "https://login");
         sink.backend_event("a", &json!({ "type": "state", "state": "connected" }));
         assert!(c.status()["profiles"][0]["login_url"].is_null());
+    }
+
+    fn two_networks_on(c: &Controller) {
+        c.set_profiles(vec![spec("a", Mode::On, 1, json!({})), spec("b", Mode::On, 2, json!({}))]).unwrap();
+        for id in ["a", "b"] {
+            let net = json!({
+                "self_v4": "100.108.0.1", "domain": "netbird.cloud", "prefixes": ["100.108.0.0/16"],
+                "peers": [{"name": format!("{id}-nas.netbird.cloud"), "v4": "100.108.0.2", "online": true}],
+                "exit_nodes": [{"id": "gw", "name": "gw", "peers": [format!("{id}-nas.netbird.cloud")]}],
+            });
+            c.runtime.engine_mut().update_network(id, serde_json::from_value(net).unwrap());
+        }
+    }
+
+    #[test]
+    fn devices_show_collisions_and_overrides() {
+        let (c, _, _, _) = controller();
+        two_networks_on(&c);
+        let dev = c.status()["profiles"][1]["devices"][0].clone();
+        assert_eq!((dev["dns"].as_str(), dev["v4"].as_str()), (Some("b-nas.netbird.cloud"), Some("100.108.0.2")));
+        assert_eq!(dev["collisions"][0]["profile"], "a");
+        assert_eq!(dev["collisions"][0]["peer"], "a-nas.netbird.cloud");
+        assert_eq!(dev["collisions"][0]["other_wins"], true);
+
+        let mut b = spec("b", Mode::On, 2, json!({}));
+        b.overrides.insert("b-nas.netbird.cloud".into(), PeerOverride::Qualified);
+        c.set_profiles(vec![spec("a", Mode::On, 1, json!({})), b]).unwrap();
+        let dev = c.status()["profiles"][1]["devices"][0].clone();
+        assert_eq!(dev["dns"], "b-nas.b.netbird6");
+        assert_eq!(dev["v6"], "fd00:1:2:2::646c:2");
+        assert!(dev["v4"].is_null());
+        assert_eq!(dev["network_v4"], "100.108.0.2");
+        assert!(dev["collisions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn exit_node_is_lifted_only_for_login() {
+        let (c, _, _, sinks) = controller();
+        two_networks_on(&c);
+        let has_default = |c: &Controller| c.vpn_config().routes.iter().any(|r| r.prefix_len() == 0);
+        assert!(!has_default(&c) && c.status()["exit_node"].is_null());
+        c.set_exit_node(Some(ExitChoice { profile: "b".into(), node: "gw".into() })).unwrap();
+        assert!(has_default(&c));
+        assert_eq!(c.status()["exit_node"], json!({"profile": "b", "node": "gw", "name": "gw", "active": true, "offered": true}));
+        let sink = sinks.lock().unwrap()[1].clone();
+        sink.backend_event("b", &json!({ "type": "state", "state": "error", "error": "x" }));
+        assert!(has_default(&c), "blocked, not leaked");
+        sink.backend_event("b", &json!({ "type": "state", "state": "needs_login" }));
+        assert!(!has_default(&c), "the login page must be reachable");
+        sink.backend_event("b", &json!({ "type": "state", "state": "connected" }));
+        assert!(has_default(&c));
+        c.set_exit_node(None).unwrap();
+        assert!(!has_default(&c));
     }
 
     #[test]

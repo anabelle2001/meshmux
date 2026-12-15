@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/netbirdio/netbird/client/system"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +22,7 @@ import (
 	nbandroid "github.com/netbirdio/netbird/client/android"
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
+	"github.com/netbirdio/netbird/client/system"
 	mgm "github.com/netbirdio/netbird/shared/management/client"
 )
 
@@ -48,9 +49,20 @@ type nbBackend struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	pokeCh chan struct{}
 }
 
-func newNetBird(inst *instance) *nbBackend { return &nbBackend{inst: inst} }
+func newNetBird(inst *instance) *nbBackend {
+	return &nbBackend{inst: inst, pokeCh: make(chan struct{}, 1)}
+}
+
+func (b *nbBackend) poke() {
+	select {
+	case b.pokeCh <- struct{}{}:
+	default:
+	}
+}
 
 func (b *nbBackend) cfgPath() string { return filepath.Join(b.inst.cfg.StateDir, nbConfigFile) }
 
@@ -228,31 +240,102 @@ func (o nbURLOpener) OnLoginSuccess() {}
 
 func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 	tick := time.NewTicker(2 * time.Second)
+	// Since when each peer has been in "Connecting". NetBird's own timestamp
+	// restarts with every attempt.
+	connecting := map[string]time.Time{}
+	online := func(key, status string, expired bool) *bool {
+		if status != "Connecting" {
+			delete(connecting, key)
+		} else if _, ok := connecting[key]; !ok {
+			connecting[key] = time.Now()
+		}
+		return nbOnline(status, expired, time.Since(connecting[key]))
+	}
 	defer tick.Stop()
 	for {
 		if st, err := client.Status(); err == nil {
+			names := make(map[string]string, len(st.Peers)) // by public key
 			peers := make([]nbPeer, 0, len(st.Peers))
 			for _, ps := range st.Peers {
-				p := nbPeer{FQDN: ps.FQDN, IP: ps.IP, IPv6: ps.IPv6}
+				p := nbPeer{FQDN: ps.FQDN, IP: ps.IP, IPv6: ps.IPv6, Online: online(ps.PubKey, ps.ConnStatus.String(), client.PeerExpired(ps.PubKey))}
+				names[ps.PubKey] = fqdn(ps.FQDN)
 				for r := range ps.GetRoutes() {
 					p.Routes = append(p.Routes, r)
 				}
 				peers = append(peers, p)
 			}
 			self := st.LocalPeerState
-			b.inst.network(nbNetwork(self.IP, self.IPv6, self.FQDN, peers))
+			n := nbNetwork(self.IP, self.IPv6, self.FQDN, peers)
+			n.ExitNodes = b.syncExitNode(client, names)
+			b.inst.network(n)
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-b.pokeCh:
 		}
 	}
+}
+
+// syncExitNode selects the wanted exit node if it isn't yet, and returns the
+// ones on offer. names maps public keys to peer names.
+func (b *nbBackend) syncExitNode(client *embed.Client, names map[string]string) []exitNode {
+	nodes, err := client.ExitNodes()
+	if err != nil {
+		return nil // engine not up yet
+	}
+	want := b.inst.wantedExitNode()
+	var out []exitNode
+	change := false
+	for _, n := range nodes {
+		e := exitNode{ID: n.ID, Name: n.ID}
+		for _, key := range n.Peers {
+			if name := names[key]; name != "" {
+				e.Peers = append(e.Peers, name)
+			}
+		}
+		if e.Peers == nil {
+			e.Peers = []string{}
+		}
+		out = append(out, e)
+		// Management can select one by itself; only the user's choice counts.
+		if n.Selected != (n.ID == want) {
+			change = true
+		}
+	}
+	if change {
+		if !slices.ContainsFunc(nodes, func(n embed.ExitNode) bool { return n.ID == want }) {
+			want = "" // not offered (any more)
+		}
+		if err := client.SelectExitNode(want); err != nil {
+			b.inst.logf("exit node: %v", err)
+		}
+	}
+	return out
+}
+
+// nbOfflineAfter is how long a connection attempt may take before the peer
+// is shown as offline.
+const nbOfflineAfter = 20 * time.Second
+
+// nbOnline guesses whether a peer is online. NetBird doesn't report that;
+// it only knows whether its own connection to the peer is up. A connection
+// that stays in "Connecting" means the peer isn't answering. "Idle" peers
+// are only connected to when there is traffic, so nothing is known.
+func nbOnline(connStatus string, expired bool, inState time.Duration) *bool {
+	online := connStatus == "Connected"
+	switch {
+	case online, expired, connStatus == "Connecting" && inState > nbOfflineAfter:
+		return &online
+	}
+	return nil
 }
 
 // nbPeer is the part of NetBird's peer.State (an internal type) we use.
 type nbPeer struct {
 	FQDN, IP, IPv6 string
+	Online         *bool
 	Routes         []string
 }
 
@@ -274,7 +357,7 @@ func nbNetwork(selfV4, selfV6, selfFQDN string, peers []nbPeer) *network {
 		n.Prefixes = append(n.Prefixes, p.String())
 	}
 	for _, ps := range peers {
-		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6)})
+		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6), Online: ps.Online})
 		for _, r := range ps.Routes {
 			p, err := netip.ParsePrefix(r)
 			// Domain routes aren't prefixes. Default routes (exit nodes)

@@ -127,6 +127,15 @@ func mmgo_logout(handle C.uint64_t) C.int {
 	return result(withInstance(uint64(handle), (*instance).logout))
 }
 
+//export mmgo_set_exit_node
+func mmgo_set_exit_node(handle C.uint64_t, id *C.char) C.int {
+	want := ""
+	if id != nil {
+		want = C.GoString(id)
+	}
+	return result(withInstance(uint64(handle), func(i *instance) error { return i.setExitNode(want) }))
+}
+
 //export mmgo_last_error
 func mmgo_last_error() *C.char {
 	msg, ok := lastError()

@@ -8,17 +8,26 @@ import (
 
 // network is the "network" event payload of meshmux_go.h.
 type network struct {
-	SelfV4   *string  `json:"self_v4"`
-	SelfV6   *string  `json:"self_v6"`
-	Domain   *string  `json:"domain"`
-	Prefixes []string `json:"prefixes"`
-	Peers    []peer   `json:"peers"`
+	SelfV4    *string    `json:"self_v4"`
+	SelfV6    *string    `json:"self_v6"`
+	Domain    *string    `json:"domain"`
+	Prefixes  []string   `json:"prefixes"`
+	Peers     []peer     `json:"peers"`
+	ExitNodes []exitNode `json:"exit_nodes"`
 }
 
 type peer struct {
 	Name string  `json:"name"`
 	V4   *string `json:"v4"`
 	V6   *string `json:"v6"`
+	// Online is nil when the network doesn't say.
+	Online *bool `json:"online"`
+}
+
+type exitNode struct {
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Peers []string `json:"peers"`
 }
 
 // normalize sorts and dedups so that equal states marshal identically.
@@ -37,6 +46,13 @@ func (n *network) normalize() {
 		}
 		return strings.Compare(deref(a.V4)+deref(a.V6), deref(b.V4)+deref(b.V6))
 	})
+	if n.ExitNodes == nil {
+		n.ExitNodes = []exitNode{}
+	}
+	for _, e := range n.ExitNodes {
+		slices.Sort(e.Peers)
+	}
+	slices.SortFunc(n.ExitNodes, func(a, b exitNode) int { return strings.Compare(a.ID, b.ID) })
 }
 
 func deref(s *string) string {

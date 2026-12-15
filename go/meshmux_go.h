@@ -29,7 +29,11 @@ typedef void (*mmgo_packet_fn)(uint64_t handle, const uint8_t *packet, size_t le
  *       "self_v4":"100.x.y.z"|null, "self_v6":"fd7a:..."|null,
  *       "domain":"netbird.cloud"|"tail1234.ts.net"|null,
  *       "prefixes":["100.64.0.0/10", ...],
- *       "peers":[{"name":"laptop.netbird.cloud","v4":"100.x.y.z"|null,"v6":"..."|null}, ...]}}
+ *       "peers":[{"name":"laptop.netbird.cloud","v4":"100.x.y.z"|null,"v6":"..."|null,
+ *                 "online":true|false|null}, ...],
+ *       "exit_nodes":[{"id":"...","name":"...","peers":["gw.netbird.cloud", ...]}, ...]}}
+ * "online" is null when the client can't tell. An exit node's "id" is what
+ * mmgo_set_exit_node takes; "peers" are the devices behind it.
  * "network" is sent whenever any of those fields change, and again after a
  * restart. "error" can be final (the client gave up) or be followed by other
  * states; mmgo_stop then mmgo_start retries either way.
@@ -68,6 +72,13 @@ void mmgo_free(uint64_t handle);
 
 /* Sends a packet from this device into the overlay network. Never blocks for long; drops when congested. */
 void mmgo_send(uint64_t handle, const uint8_t *packet, size_t len);
+
+/* Chooses the exit node by "id" from the "network" event; NULL or "" for none.
+ * May be called at any time, also before mmgo_start or before the exit node
+ * is known: it is applied as soon as possible and kept across restarts of the
+ * client. Once applied, packets to internet addresses given to mmgo_send
+ * leave through that node. */
+int mmgo_set_exit_node(uint64_t handle, const char *id);
 
 /* Logs out (forgets the account) and stops. Deregisters from the
  * control/management server when it is reachable; the local identity in
