@@ -47,7 +47,7 @@
     <string name="save">Save</string>
     <string name="delete">Delete</string>
     <string name="delete_title">Delete %1$s?</string>
-    <string name="delete_message">This logs the device out and removes its keys from this phone. If your account isn\\\'t allowed to remove devices from the network, it stays listed there as offline until an admin removes it.</string>
+    <string name="delete_message">This logs the device out and removes its keys from this phone. If your account isn\'t allowed to remove devices from the network, it stays listed there as offline until an admin removes it.</string>
     <string name="error_label_invalid">Use a-z, 0-9 and -, not starting or ending with -</string>
     <string name="error_label_taken">Another profile of this kind already uses this label</string>
     <string name="error_label_required">Required</string>
