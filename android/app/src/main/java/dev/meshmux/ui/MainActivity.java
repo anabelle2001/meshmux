@@ -228,8 +228,10 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
         }
         CoreStatus s = repo.status().getValue();
         CoreStatus.Exit state = s == null ? null : s.exit;
+        CoreStatus.ProfileStatus network = s == null ? null : s.get(x.profile);
+        boolean offline = network != null && Boolean.FALSE.equals(network.exitOnline(x.node));
         int text = state == null || !state.active ? R.string.exit_waiting
-                : state.offered ? R.string.exit_via : R.string.exit_gone;
+                : !state.offered || offline ? R.string.exit_gone : R.string.exit_via;
         exitText.setText(getString(text, x.name, nameOf(x.profile)));
     }
 
@@ -249,7 +251,10 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
                 for (CoreStatus.ExitNode x : st.exitNodes) {
                     if (current != null && current.profile.equals(p.id) && current.node.equals(x.id)) checked = choices.size();
                     choices.add(new ExitChoice(p.id, x.id, x.name));
-                    labels.add(getString(R.string.exit_via, x.name, p.displayName()));
+                    String label = getString(R.string.exit_via, x.name, p.displayName());
+                    Boolean online = st.exitOnline(x.id);
+                    labels.add(online == null ? label
+                            : getString(R.string.exit_via, label, getString(online ? R.string.online : R.string.offline)));
                 }
             }
         }

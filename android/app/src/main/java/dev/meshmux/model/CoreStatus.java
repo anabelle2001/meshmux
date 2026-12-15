@@ -35,6 +35,22 @@ public final class CoreStatus {
             for (Device d : devices) if (d.id.equals(deviceId)) return d;
             return null;
         }
+
+        /** Whether any device behind an exit node is online; null if that isn't known. */
+        public Boolean exitOnline(String nodeId) {
+            Boolean result = null;
+            for (ExitNode x : exitNodes) {
+                if (!x.id.equals(nodeId)) continue;
+                boolean allKnown = !x.devices.isEmpty();
+                for (String id : x.devices) {
+                    Device d = device(id);
+                    if (d == null || d.online == null) allKnown = false;
+                    else if (d.online) return true;
+                }
+                result = allKnown ? false : null;
+            }
+            return result;
+        }
     }
 
     /** One device on a network, and how to reach it from here. */

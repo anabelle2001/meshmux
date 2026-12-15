@@ -200,11 +200,6 @@ the peers serve (domain routes and default/exit-node routes are left out),
 
 ## Known limitations / open problems
 
-* **NetBird data plane is untested end to end.** Without an account or an
-  in-process management server, the patched `create()` path (WireGuard on our
-  TUN) has only been compiled, not run; Tailscale's has been run
-  (`TestTailscaleDataPath`). A NetBird test against a self-hosted management
-  would close this.
 * **NetBird on Android has no P2P ICE**: `embed` on Android uses upstream's
   no-op interface discoverer (netlink is restricted on Android 11+), so only
   server-reflexive/relayed connections are likely to work. Fixing it needs an
@@ -227,7 +222,7 @@ the peers serve (domain routes and default/exit-node routes are left out),
   field for it.
 * `mmgo_logout` returns 0 when the local identity is deleted even if the
   server could not be reached (logged); see the header comment.
-* Exit nodes / default routes are never reported in `prefixes`.
+* Default routes are never in `prefixes`; they are offered as `exit_nodes`.
 * The build doesn't attempt `armeabi-v7a` by default (supported by the
   script, not tested).
 

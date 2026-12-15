@@ -1,4 +1,4 @@
-// Package server is a throwaway NetBird management and signal server for the
+// Package server is a throwaway NetBird management, signal and relay server for the
 // integration tests (nix/tests). It has one account with one setup key, lets
 // every peer reach every other, and turns a peer named "gateway" into an exit
 // node as soon as it registers.
@@ -10,6 +10,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"net"
 	"net/netip"
 	"os"
@@ -41,10 +42,13 @@ import (
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
+	relay "github.com/netbirdio/netbird/relay/server"
 	"github.com/netbirdio/netbird/route"
 	mgmtProto "github.com/netbirdio/netbird/shared/management/proto"
+	relayauth "github.com/netbirdio/netbird/shared/relay/auth"
 	sigProto "github.com/netbirdio/netbird/shared/signal/proto"
 	signal "github.com/netbirdio/netbird/signal/server"
+	"github.com/netbirdio/netbird/util"
 )
 
 // From store.sql, NetBird's own fixture. The setup key in it is
@@ -67,7 +71,22 @@ func TestServe(t *testing.T) {
 	sigProto.RegisterSignalExchangeServer(signalServer, signalImpl)
 	serve(t, signalServer, ":10000")
 
+	const relaySecret = "only for tests"
+	secretHash := sha256.Sum256([]byte(relaySecret))
+	relayServer, err := relay.NewServer(relay.Config{
+		Meter:          otel.Meter(""),
+		ExposedAddress: "rel://" + net.JoinHostPort(host, "33080"),
+		AuthValidator:  relayauth.NewTimedHMACValidator(secretHash[:]),
+	})
+	require.NoError(t, err)
+	go func() { panic(relayServer.Listen(relay.ListenerConfig{Address: ":33080"})) }()
+
 	cfg := &config.Config{
+		Relay: &config.Relay{
+			Addresses:      []string{"rel://" + net.JoinHostPort(host, "33080")},
+			CredentialsTTL: util.Duration{Duration: 24 * time.Hour},
+			Secret:         relaySecret,
+		},
 		TURNConfig: &config.TURNConfig{},
 		Signal:     &config.Host{Proto: "http", URI: net.JoinHostPort(host, "10000")},
 		Datadir:    t.TempDir(),

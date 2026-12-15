@@ -31,7 +31,19 @@ Order matters: earlier profiles win conflicts between On profiles.
 `slot` picks the profile's /64 for Qualified addresses. Assign it once when
 the profile is created and never reuse it. `backend` is passed to `mmgo_new`
 (see [`go/meshmux_go.h`](../go/meshmux_go.h)) with `kind` and `state_dir`
-filled in by the core.
+filled in by the core. An optional `overrides` object maps device ids (from
+`status`) to `"qualified"` or `"ignore"`; see "One device at a time" in the
+[design](design.md).
+
+## `setExitNode(handle, json)`
+
+`{ "profile": "a1", "node": "<id from exit_nodes>" }`, or null for none. Kept
+while the profile is off or disconnected.
+
+## `forget(handle, id)`
+
+Logs out and deletes the profile's state directory in the background. Call it
+before removing the profile.
 
 ## Events (`Listener.onEvent`)
 
@@ -69,8 +81,21 @@ new one is attached it stops reading the old one and closes it.
 ```json
 { "profiles": [ { "id": "a1", "state": "connected", "address": "fd12:3456:789a:1::646c:7dd7",
                   "login_url": null, "error": null, "peers": 4,
-                  "peer_names": [ "laptop.work.netbird6", "..." ] } ],
+                  "exit_nodes": [ { "id": "gw", "name": "gw", "peers": [ "nas.netbird.cloud" ] } ],
+                  "devices": [ { "id": "nas.netbird.cloud", "name": "nas", "online": true,
+                                 "dns": "nas.netbird.cloud", "v4": "100.64.0.5", "v6": null,
+                                 "network_v4": "100.64.0.5", "network_v6": null,
+                                 "qualified": false, "qualified_name": "nas.work.netbird6",
+                                 "override": null,
+                                 "collisions": [ { "profile": "c3", "peer": "pc.netbird.cloud",
+                                                   "addrs": [ "100.64.0.5" ], "other_wins": false } ] } ] } ],
+  "exit_node": { "profile": "a1", "node": "gw", "name": "gw", "active": true, "offered": true },
   "conflicts": [ { "winner": "b2", "loser": "c3", "reason": { "kind": "peer_addresses", "addrs": [ "100.64.0.5" ] } } ] }
 ```
+
+`dns`, `v4` and `v6` are what works from this device; `network_*` is what the
+device has inside its own network. `online` is null when the network can't
+tell. `exit_node` is null when none is chosen; `active` means internet traffic
+is being sent into that network.
 
 `state` is `off`, `starting`, `needs_login`, `connected`, `stopped` or `error`.

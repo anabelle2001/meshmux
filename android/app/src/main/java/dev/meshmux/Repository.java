@@ -173,19 +173,11 @@ public final class Repository {
         synchronized (this) {
             if (!store.remove(id)) return;
         }
-        File dir = new File(stateDir(), id);
-        CoreSession s = session;
         coreThread.execute(() -> {
-            if (s != null) {
-                try {
-                    s.logout(id);
-                } catch (RuntimeException e) {
-                    Log.w(TAG, "logout " + id, e);
-                }
-            }
+            CoreSession s = session;
+            if (s == null || !s.forget(id)) deleteRecursively(new File(stateDir(), id));
         });
         changed();
-        coreThread.execute(() -> deleteRecursively(dir));
         main.post(() -> clearLoginUrl(id));
     }
 

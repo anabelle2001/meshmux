@@ -365,6 +365,20 @@ impl Controller {
         }
     }
 
+    /// Logs a profile out and deletes its state, in the background: an
+    /// unreachable server can hold up a logout for a while. Call before
+    /// removing it from the profile list.
+    pub fn forget(&self, id: &str) {
+        let backend = self.running.lock().unwrap().get(id).map(|r| r.backend.clone());
+        let dir = self.state_dir.join(id);
+        std::thread::spawn(move || {
+            if let Some(b) = backend {
+                let _ = b.logout(); // the local identity goes either way
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
     pub fn status(&self) -> Value {
         let e = self.runtime.engine();
         let status = self.status.lock().unwrap();

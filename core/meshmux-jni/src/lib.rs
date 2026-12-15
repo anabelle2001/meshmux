@@ -158,12 +158,10 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_setUpstreamDns(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_meshmux_core_MeshMux_logout(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_forget(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
     let Some(id) = read_string(&mut env, &id) else { return };
     // SAFETY: as above.
-    if let Err(e) = unsafe { instance(handle) }.controller.logout(&id) {
-        throw(&mut env, "java/lang/IllegalStateException", &e);
-    }
+    unsafe { instance(handle) }.controller.forget(&id);
 }
 
 #[no_mangle]

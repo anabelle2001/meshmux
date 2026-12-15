@@ -47,6 +47,7 @@ public class CoreJsonParsingTest {
         assertTrue(d.collisions.get(0).otherWins);
         assertEquals("pc.netbird.cloud", d.collisions.get(0).device);
         assertEquals(Arrays.asList("nas.netbird.cloud"), s.get("a1").exitNodes.get(0).devices);
+        assertNull("its only device may or may not be online", s.get("a1").exitOnline("gw"));
         assertTrue(s.exit.active && s.exit.offered);
     }
 

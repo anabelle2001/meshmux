@@ -74,6 +74,17 @@ packet for profile B may leave with profile A's address, which B's peers
 would drop. The core rewrites the source to B's own address and keeps a
 small flow table (`snat.rs`) so replies are rewritten back.
 
+#### One device at a time
+
+When only a few devices clash, switching a whole profile to Qualified is more
+than needed. `ProfileConfig::overrides` settles single devices of an On
+profile:
+
+* `qualified`: the device is reached by its Qualified name and address only.
+  It gives up its own address, so the other network's device gets it,
+  whatever the list order.
+* `ignore`: nothing changes, but it is no longer reported as a conflict.
+
 ### Qualified
 
 Peers are reachable only by fully-qualified names under a top-level label of
@@ -131,6 +142,36 @@ The tunnel's only DNS server is `<prefix>::53`, served by the core:
 Not yet: forwarding a NetBird account's custom nameserver groups or
 Tailscale split-DNS routes to that network.
 
+## Exit nodes
+
+One profile at most carries the traffic no profile claims (`Engine::set_exit`).
+It may be On or Qualified: internet traffic leaves with the profile's own
+address (source NAT as above) and is never translated. Which of the network's
+exit nodes is used is up to the Go client (`mmgo_set_exit_node`): Tailscale's
+exit node preference, or a selected default route in NetBird.
+
+While an exit node is chosen:
+
+* Both `0.0.0.0/0` and `::/0` go into the tunnel, even if the exit only carries
+  IPv4, so IPv6 can't slip past it.
+* If the exit node goes away, traffic is blocked, not sent directly. The one
+  exception is a profile that needs a login: its page has to be reachable.
+  Until the profile has connected for the first time after a start, traffic
+  also goes out directly.
+* DNS lookups the core forwards still go to the underlying network's resolvers.
+  Whoever runs those sees which names are looked up.
+
+On Linux the default route goes in its own routing table, and the daemon's own
+traffic is exempted by user id (`net.rs`), which is why the NixOS module runs
+it as its own user. Run as root, all of root's traffic is exempt.
+
+## Whether a device is online
+
+Tailscale reports it. NetBird doesn't, so it is inferred from the connection to
+the peer: up means online, trying for more than 20 seconds means offline. That
+only works if connections aren't made on demand, so the shim turns NetBird's
+lazy connections off. The price is keep-alive traffic to every online peer.
+
 ## Verified so far (Android 16 emulator)
 
 * One NetBird Cloud profile in Qualified mode: device-code login, then
@@ -148,6 +189,21 @@ Tailscale split-DNS routes to that network.
   both Qualified, both On, and one of each. The same peer answers `ping` and
   TCP through each profile; with both On, pings work from either profile's
   source address. Both reconnect after an app restart.
+
+* Main switch; online state; collision popup; "Use Qualified" for one device
+  while both profiles are On, with both devices answering afterwards.
+* A NetBird exit node (test server, through a relay) carrying a browser's
+  traffic, also with "Block connections without VPN" on.
+* "Block connections without VPN" without an exit node: the browser is blocked,
+  the app explains it, and after following its steps the login page loads.
+  Another app being Always-on: permission is refused, explained, and meshmux
+  connects after that is turned off. Both on stock Android with the switches set
+  by hand, as GrapheneOS sets them by default.
+
+End-to-end test in NixOS machines (`nix/tests.nix`), with headscale and a
+NetBird test server: both networks joined through the CLI, an exit node of each
+(one profile On, one Qualified), LAN traffic staying direct, no leak when the
+exit node disappears, restarts, down/up, and cleanup.
 
 Linux front end, rootless namespace (`scripts/netns.sh`):
 
@@ -171,7 +227,10 @@ unrelated organisations is still to do.
 * Separate browser sessions per login (`ui/Browser.java`) need a browser with
   ephemeral Custom Tabs. The emulator's Chrome 133 lacks them, so only the
   fallback (shared session plus a warning) has been run.
-* Subnet routes / exit nodes per profile.
+* Subnet routes from a Qualified profile. (On profiles get them already.)
+* DNS through the exit node.
+* An exit node on Tailscale's or NetBird's real service; only test servers so far.
+* A run on GrapheneOS itself.
 * Per-profile DNS forwarding (NetBird nameserver groups, Tailscale split DNS).
 * ICMP error translation (for path-MTU discovery and traceroute).
 * A panic in any Go client kills the whole app. Recover where possible, or

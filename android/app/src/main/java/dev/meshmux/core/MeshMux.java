@@ -62,8 +62,11 @@ public final class MeshMux {
     /** Resolvers for names the core doesn't answer itself, e.g. {"192.168.1.1", "[2001:db8::1]:53"}. */
     public static native void setUpstreamDns(long handle, String[] servers);
 
-    /** Forgets the account of one profile and stops its backend. */
-    public static native void logout(long handle, String profileId);
+    /**
+     * Logs a profile out and deletes its state directory, in the background. Call before removing
+     * it with {@link #setProfiles}.
+     */
+    public static native void forget(long handle, String profileId);
 
     /**
      * Snapshot for the UI; see docs/jni.md.

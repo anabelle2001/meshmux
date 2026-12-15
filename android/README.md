@@ -9,13 +9,17 @@ Java app shell around the Rust core. All networking happens in the core (via JNI
 export ANDROID_HOME=$HOME/Android/Sdk JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:testDebugUnitTest    # JVM unit tests
+./gradlew :app:assembleRelease -Pabi=arm64-v8a
 ```
+
+Release builds are signed if `keystore.properties` (not committed) names a keystore:
+`storeFile`, `storePassword`, `keyAlias`.
 
 The native libraries are not built here. Put `libmeshmux_jni.so` and `libmeshmux_go.so` into
 `app/src/main/jniLibs/<abi>/` (e.g. `arm64-v8a`, `x86_64`). Without them the app still builds and
 runs, and shows a "networking core is missing" banner instead of connecting.
 
-AGP 9.1.1 / Gradle 9.6.1 / compileSdk 37, the same as the sibling JetBird repo. Java 17 source level.
+AGP 9.1.1 / Gradle 9.6.1 / compileSdk 37. Java 17 source level.
 
 ## Layout (`app/src/main/java/dev/meshmux/`)
 
@@ -31,7 +35,19 @@ AGP 9.1.1 / Gradle 9.6.1 / compileSdk 37, the same as the sibling JetBird repo. 
 | `Repository.java` | Process-wide singleton linking UI and service: LiveData for profiles, status, login URLs, errors. Runs UI-initiated native calls on one background thread. |
 | `service/MeshMuxVpnService.java` | Foreground `VpnService`: creates the core, rebuilds the TUN on `vpn_config_changed`, feeds the underlying network's DNS servers to `setUpstreamDns`, shows login notifications. |
 | `ui/MainActivity.java` | Profile list (mode toggle, reorder by drag or arrows, conflict banner, login button). Starts the service (after VPN consent) when any profile is not Off, stops it when all are Off. Polls `status()` every 2 s while visible. |
+| `service/SystemVpn.java` | Detects Android's "Block connections without VPN" and opens VPN settings. |
+| `ui/DeviceMenu.java` | One device: addresses, collision popup (Ignore / Use Qualified), use as exit node. |
 | `ui/EditProfileActivity.java` | Add/edit/delete a profile. |
+
+## Android's own VPN switches
+
+"Block connections without VPN" drops everything outside the tunnel. Without an exit node
+meshmux only carries its networks, so the rest of the internet stops working, login pages
+included. Some systems turn it on by default for every VPN app. The app asks the standard
+`VpnService.isLockdownEnabled()`, shows a banner and a walk-through, and holds back login pages
+until the switch is off. With an exit node everything goes through meshmux and the switch can
+stay on. If VPN permission is refused, which also happens silently while another VPN app is
+"Always-on", the app says so and links to the same settings.
 
 ## Persistence
 
