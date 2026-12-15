@@ -70,10 +70,10 @@ public class CoreJsonParsingTest {
 
     @Test
     public void dnsFormatting() throws Exception {
-        assertEquals("192.168.1.1", DnsServers.format(InetAddress.getByName("192.168.1.1")));
-        assertEquals("[2001:db8:0:0:0:0:0:1]:53", DnsServers.format(InetAddress.getByName("2001:db8::1")));
-        String[] out = DnsServers.format(Arrays.asList(
-                InetAddress.getByName("fe80::1"), InetAddress.getByName("1.1.1.1")));
-        assertEquals(Arrays.asList("1.1.1.1"), Arrays.asList(out));
+        assertEquals("192.168.1.1", DnsServers.format(InetAddress.getByName("192.168.1.1"), 7));
+        assertEquals("[2001:db8:0:0:0:0:0:1]:53", DnsServers.format(InetAddress.getByName("2001:db8::1"), 7));
+        java.util.List<InetAddress> list = Arrays.asList(InetAddress.getByName("fe80::1"), InetAddress.getByName("1.1.1.1"));
+        assertEquals(Arrays.asList("[fe80:0:0:0:0:0:0:1%7]:53", "1.1.1.1"), Arrays.asList(DnsServers.format(list, 7)));
+        assertEquals(Arrays.asList("1.1.1.1"), Arrays.asList(DnsServers.format(list, 0)));
     }
 }

@@ -69,6 +69,13 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/private_dns_banner"
+            style="@style/Banner"
+            android:background="@drawable/bg_banner"
+            android:backgroundTint="?attr/colorSecondaryContainer"
+            android:textColor="?attr/colorOnSecondaryContainer" />
+
+        <TextView
             android:id="@+id/conflict_banner"
             style="@style/Banner"
             android:background="@drawable/bg_banner"

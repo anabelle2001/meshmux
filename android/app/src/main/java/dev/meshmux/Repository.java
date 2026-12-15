@@ -57,6 +57,7 @@ public final class Repository {
     private final MutableLiveData<Boolean> enabled = new MutableLiveData<>();
     private final MutableLiveData<ExitChoice> exitNode = new MutableLiveData<>();
     private String lastStatus; // core thread only
+    private final MutableLiveData<String> privateDns = new MutableLiveData<>(null);
     private final MutableLiveData<String> error = new MutableLiveData<>(null);
 
     private Repository(Context app) {
@@ -303,6 +304,15 @@ public final class Repository {
 
     public LiveData<Map<String, String>> loginUrls() {
         return loginUrls;
+    }
+
+    /** The provider named in Android's "Private DNS" setting while the service runs, or null. */
+    public LiveData<String> privateDns() {
+        return privateDns;
+    }
+
+    public void setPrivateDns(String provider) {
+        privateDns.postValue(provider);
     }
 
     /** Main thread. */

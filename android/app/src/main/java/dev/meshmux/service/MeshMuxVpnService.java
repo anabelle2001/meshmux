@@ -11,6 +11,8 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.VpnService;
+import android.provider.Settings;
+import android.database.ContentObserver;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,7 +22,10 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.util.Arrays;
+import java.util.Objects;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -49,6 +54,8 @@ public final class MeshMuxVpnService extends VpnService {
     private ConnectivityManager cm;
     private ConnectivityManager.NetworkCallback networkCallback;
     private String[] lastDns;
+    /** See {@link #setPrivateDns}. */
+    private String privateDns;
 
     public static void start(Context c) {
         ContextCompat.startForegroundService(c, new Intent(c, MeshMuxVpnService.class).setAction(ACTION_START));
@@ -150,7 +157,10 @@ public final class MeshMuxVpnService extends VpnService {
             }
             networkCallback = null;
         }
+        getContentResolver().unregisterContentObserver(privateDnsObserver);
         lastDns = null;
+        privateDns = null;
+        repo.setPrivateDns(null);
         repo.detachSession();
         if (session != null) {
             CoreSession s = session;
@@ -243,7 +253,7 @@ public final class MeshMuxVpnService extends VpnService {
         try {
             for (VpnConfig.Prefix a : cfg.addresses) b.addAddress(a.addr, a.prefixLen);
             for (VpnConfig.Prefix r : cfg.routes) b.addRoute(r.addr, r.prefixLen);
-            for (String d : cfg.dnsServers) b.addDnsServer(d);
+            if (privateDns == null) for (String d : cfg.dnsServers) b.addDnsServer(d);
             // The backends' own sockets must not loop into the tunnel.
             b.addDisallowedApplication(getPackageName());
             // Split tunnel: traffic outside the routes above uses the normal network.
@@ -283,8 +293,7 @@ public final class MeshMuxVpnService extends VpnService {
             public void onLinkPropertiesChanged(@NonNull Network network, @NonNull LinkProperties lp) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(network);
                 if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return;
-                String[] servers = DnsServers.format(lp.getDnsServers());
-                main.post(() -> setUpstreamDns(servers));
+                main.post(() -> applyDns(lp));
             }
 
             @Override
@@ -294,6 +303,48 @@ public final class MeshMuxVpnService extends VpnService {
         };
         // We exclude ourselves from the VPN, so our default network is the underlying one.
         cm.registerDefaultNetworkCallback(networkCallback, main);
+        // Changing "Private DNS" doesn't trigger the callback.
+        for (String setting : new String[] {"private_dns_mode", "private_dns_specifier"}) {
+            getContentResolver().registerContentObserver(Settings.Global.getUriFor(setting), false, privateDnsObserver);
+        }
+    }
+
+    private final ContentObserver privateDnsObserver = new ContentObserver(main) {
+        @Override
+        public void onChange(boolean selfChange) {
+            main.postDelayed(() -> { // the system needs a moment to apply it
+                LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
+                if (lp != null) applyDns(lp);
+            }, 1000);
+        }
+    };
+
+    private void applyDns(LinkProperties lp) {
+        setUpstreamDns(DnsServers.format(lp.getDnsServers(), interfaceIndex(lp.getInterfaceName())));
+        setPrivateDns(Build.VERSION.SDK_INT >= 28 ? lp.getPrivateDnsServerName() : null);
+    }
+
+    private static int interfaceIndex(String name) {
+        try {
+            NetworkInterface i = name == null ? null : NetworkInterface.getByName(name);
+            return i == null ? 0 : i.getIndex();
+        } catch (SocketException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * With "Private DNS" set to a provider, Android sends every lookup there, encrypted, and never
+     * asks a VPN's own resolver. It still sends them by way of the VPN's network if that has a
+     * resolver, where the provider can't be reached, so every lookup would fail. Offering no
+     * resolver leaves lookups as they are without us; only our own names don't resolve.
+     */
+    private void setPrivateDns(String provider) {
+        if (session == null || Objects.equals(provider, privateDns)) return;
+        boolean rebuild = (provider == null) != (privateDns == null);
+        privateDns = provider;
+        repo.setPrivateDns(provider);
+        if (rebuild) rebuildTun();
     }
 
     private void setUpstreamDns(String[] servers) {

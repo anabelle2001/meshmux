@@ -139,6 +139,11 @@ The tunnel's only DNS server is `<prefix>::53`, served by the core:
    app sends them with `setUpstreamDns`), using sockets that bypass the
    tunnel because the app excludes itself from its own VPN.
 
+On Android, if "Private DNS" names a provider, the tunnel offers no DNS server at
+all. Android would otherwise send every lookup to that provider by way of the
+VPN's network, where it can't be reached, and nothing would resolve. Lookups then
+work as without meshmux, but the networks' own names don't; the app says so.
+
 Not yet: forwarding a NetBird account's custom nameserver groups or
 Tailscale split-DNS routes to that network.
 
@@ -230,7 +235,9 @@ unrelated organisations is still to do.
 * Subnet routes from a Qualified profile. (On profiles get them already.)
 * DNS through the exit node.
 * An exit node on Tailscale's or NetBird's real service; only test servers so far.
-* A run on GrapheneOS itself.
+* A run on GrapheneOS itself, and on Android 17, where apps need a permission
+  for local addresses (`ACCESS_LOCAL_NETWORK`; DNS is exempt). Without it, expect
+  relayed instead of direct connections to devices on the same LAN.
 * Per-profile DNS forwarding (NetBird nameserver groups, Tailscale split DNS).
 * ICMP error translation (for path-MTU discovery and traceroute).
 * A panic in any Go client kills the whole app. Recover where possible, or

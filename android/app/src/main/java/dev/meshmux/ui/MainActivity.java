@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.TextView;
 
@@ -151,6 +152,12 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
             adapter.setEnabled(on);
             syncService();
             updateBlocked();
+        });
+        TextView privateDns = findViewById(R.id.private_dns_banner);
+        privateDns.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS)));
+        repo.privateDns().observe(this, provider -> {
+            privateDns.setVisibility(provider == null ? View.GONE : View.VISIBLE);
+            if (provider != null) privateDns.setText(getString(R.string.private_dns_text, provider));
         });
         repo.exitNode().observe(this, x -> updateExit());
         repo.status().observe(this, s -> {

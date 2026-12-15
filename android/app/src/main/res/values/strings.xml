@@ -99,4 +99,5 @@
     <string name="blocked_login_steps">The login page can\'t load while Android blocks connections outside the VPN.\n\n</string>
     <string name="open_vpn_settings">Open VPN settings</string>
     <string name="login_anyway">Log in anyway</string>
+    <string name="private_dns_text">Android\'s Private DNS is set to %1$s, so your devices can\'t be reached by name, only by address. To use names, tap here and set Private DNS to Automatic.</string>
 </resources>

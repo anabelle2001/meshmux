@@ -584,6 +584,13 @@ mod tests {
     }
 
     #[test]
+    fn link_local_resolvers_keep_their_interface() {
+        // The form Android's DnsServers.java sends.
+        let a: SocketAddr = "[fe80:0:0:0:0:0:0:1%7]:53".parse().unwrap();
+        assert!(matches!(a, SocketAddr::V6(a) if a.scope_id() == 7));
+    }
+
+    #[test]
     fn rejects_invalid_profiles() {
         let (c, _, _, _) = controller();
         assert!(c.set_profiles(vec![spec("a", Mode::On, 0, json!({}))]).is_err());

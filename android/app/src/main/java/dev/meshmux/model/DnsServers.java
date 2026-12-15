@@ -9,18 +9,21 @@ import java.util.List;
 public final class DnsServers {
     private DnsServers() {}
 
-    public static String format(InetAddress a) {
+    /** @param ifIndex interface the resolver belongs to; link-local addresses mean nothing without it */
+    public static String format(InetAddress a, int ifIndex) {
         String host = a.getHostAddress();
         int pct = host.indexOf('%');
-        if (pct >= 0) host = host.substring(0, pct); // drop the scope; link-local v6 won't work anyway
-        return a instanceof Inet6Address ? "[" + host + "]:53" : host;
+        if (pct >= 0) host = host.substring(0, pct); // a name or number we can't rely on
+        if (!(a instanceof Inet6Address)) return host;
+        return "[" + host + (a.isLinkLocalAddress() ? "%" + ifIndex : "") + "]:53";
     }
 
-    public static String[] format(List<InetAddress> addrs) {
+    /** @param ifIndex 0 if unknown, which leaves out link-local resolvers */
+    public static String[] format(List<InetAddress> addrs, int ifIndex) {
         List<String> out = new ArrayList<>();
         for (InetAddress a : addrs) {
-            if (a.isLinkLocalAddress() && a instanceof Inet6Address) continue;
-            out.add(format(a));
+            if (a instanceof Inet6Address && a.isLinkLocalAddress() && ifIndex == 0) continue;
+            out.add(format(a, ifIndex));
         }
         return out.toArray(new String[0]);
     }
