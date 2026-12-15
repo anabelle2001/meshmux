@@ -1,5 +1,14 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.androidApplication)
+}
+
+// Release signing: android/keystore.properties with storeFile, storePassword and
+// keyAlias. Never committed. Without it, release builds come out unsigned.
+val keystore = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
 }
 
 android {
@@ -12,11 +21,23 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // -Pabi=arm64-v8a makes a smaller APK for one kind of device.
+        (project.findProperty("abi") as String?)?.let { ndk.abiFilters += it }
+    }
+
+    signingConfigs {
+        if (keystore.isNotEmpty()) create("release") {
+            storeFile = file(keystore.getProperty("storeFile"))
+            storePassword = keystore.getProperty("storePassword")
+            keyAlias = keystore.getProperty("keyAlias")
+            keyPassword = storePassword
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
