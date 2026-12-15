@@ -55,6 +55,18 @@ public final class CoreSession {
         return true;
     }
 
+    public synchronized void answerDnsInHost() {
+        if (handle != 0) MeshMux.answerDnsInHost(handle);
+    }
+
+    public synchronized void dnsAnswer(long id, byte[] reply) {
+        if (handle != 0) MeshMux.dnsAnswer(handle, id, reply);
+    }
+
+    public synchronized String diagnostics() {
+        return handle != 0 ? MeshMux.diagnostics(handle) : null;
+    }
+
     public synchronized String status() {
         return handle != 0 ? MeshMux.status(handle) : null;
     }

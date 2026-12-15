@@ -1,6 +1,11 @@
 <resources>
     <style name="Theme.MeshMux" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/brand</item>
+        <item name="colorOnPrimary">@color/on_brand</item>
+        <item name="colorPrimaryContainer">@color/brand_container</item>
+        <item name="colorOnPrimaryContainer">@color/on_brand_container</item>
+        <item name="colorSecondaryContainer">@color/selected</item>
+        <item name="colorOnSecondaryContainer">@color/on_selected</item>
     </style>
 
     <style name="Banner" parent="">

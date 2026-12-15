@@ -50,7 +50,7 @@ public final class MeshMuxVpnService extends VpnService {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Repository repo;
-    private CoreSession session; // main thread only
+    private volatile CoreSession session; // set on the main thread
     private ConnectivityManager cm;
     private ConnectivityManager.NetworkCallback networkCallback;
     private String[] lastDns;
@@ -137,7 +137,8 @@ public final class MeshMuxVpnService extends VpnService {
         //noinspection ResultOfMethodCallIgnored
         repo.stateDir().mkdirs();
         try {
-            session = new CoreSession(repo.coreConfigJson(), json -> main.post(() -> onCoreEvent(json)));
+            session = new CoreSession(repo.coreConfigJson(), this::onCoreEventThread);
+            if (HostDns.supported()) session.answerDnsInHost();
         } catch (RuntimeException | LinkageError e) {
             Log.e(TAG, "create", e);
             repo.postError("Couldn't start the core: " + e.getMessage());
@@ -190,6 +191,23 @@ public final class MeshMuxVpnService extends VpnService {
     }
 
     // ---- core events (main thread) ----
+
+    /** Lookups skip the main thread, which may be busy. */
+    private void onCoreEventThread(String json) {
+        if (!json.startsWith("{\"type\":\"dns_query\"")) {
+            main.post(() -> onCoreEvent(json));
+            return;
+        }
+        CoreSession s = session;
+        if (s == null || Build.VERSION.SDK_INT < 29) return;
+        try {
+            JSONObject e = new JSONObject(json);
+            long id = e.getLong("id");
+            HostDns.resolve(cm, HostDns.fromHex(e.getString("query")), reply -> s.dnsAnswer(id, reply));
+        } catch (JSONException ex) {
+            Log.w(TAG, "bad query event", ex);
+        }
+    }
 
     private void onCoreEvent(String json) {
         if (session == null) return;

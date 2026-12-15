@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.Menu;
 import android.view.View;
 import android.widget.TextView;
 
@@ -176,6 +177,15 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
         }
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        menu.add(R.string.connection_check).setOnMenuItemClickListener(i -> {
+            startActivity(new Intent(this, ConnectionCheckActivity.class));
+            return true;
+        });
+        return true;
     }
 
     @Override

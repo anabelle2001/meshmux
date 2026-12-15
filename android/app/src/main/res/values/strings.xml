@@ -100,4 +100,9 @@
     <string name="open_vpn_settings">Open VPN settings</string>
     <string name="login_anyway">Log in anyway</string>
     <string name="private_dns_text">Android\'s Private DNS is set to %1$s, so your devices can\'t be reached by name, only by address. To use names, tap here and set Private DNS to Automatic.</string>
+
+    <string name="connection_check">Connection check</string>
+    <string name="connection_check_help">Leave meshmux on, open a website in your browser, then come back here. The numbers at the bottom update by themselves. Nothing here names your accounts or devices.</string>
+    <string name="copy">Copy</string>
+    <string name="share">Share</string>
 </resources>

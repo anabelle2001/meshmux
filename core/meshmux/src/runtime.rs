@@ -9,12 +9,13 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV6, UdpSocket};
 use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::engine::{Action, Engine};
+use crate::packet::{self, PROTO_TCP};
 
 /// One overlay network client.
 pub trait Backend: Send + Sync {
@@ -44,7 +45,44 @@ impl Drop for Tun {
     }
 }
 
+/// Hands a DNS query to the host, which must call [`Runtime::dns_answer`] with
+/// the same id. For hosts whose own resolver works where a plain socket may not.
+pub type DnsForwarder = dyn Fn(u64, &[u8]) + Send + Sync;
+
+/// How long the host may take to answer before a query is forgotten.
+const PENDING_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Pending {
+    query: Vec<u8>,
+    client: SocketAddrV6,
+    since: Instant,
+}
+
+/// Counters for finding out where traffic gets stuck.
+#[derive(Default)]
+pub struct Stats {
+    /// Packets the device sent into the tunnel.
+    pub tun_packets: AtomicU64,
+    /// DNS queries answered from the peer lists.
+    pub local: AtomicU64,
+    /// DNS queries that had to go further.
+    pub forwarded: AtomicU64,
+    /// Forwarded queries that were answered.
+    pub answered: AtomicU64,
+    /// Queries the host's resolver couldn't answer.
+    pub host_failed: AtomicU64,
+    /// Queries nobody answered.
+    pub failed: AtomicU64,
+    /// Packets of DNS over TCP, which isn't supported.
+    pub dns_tcp: AtomicU64,
+    pub last_error: Mutex<Option<String>>,
+}
+
 pub struct Runtime {
+    pub stats: Stats,
+    forwarder: RwLock<Option<Arc<DnsForwarder>>>,
+    pending: Mutex<HashMap<u64, Pending>>,
+    next_query: AtomicU64,
     engine: RwLock<Engine>,
     backends: RwLock<HashMap<String, Arc<dyn Backend>>>,
     tun: RwLock<Option<Arc<Tun>>>,
@@ -54,6 +92,10 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(engine: Engine) -> Arc<Self> {
         Arc::new(Self {
+            stats: Stats::default(),
+            forwarder: RwLock::default(),
+            pending: Mutex::default(),
+            next_query: AtomicU64::new(1),
             engine: RwLock::new(engine),
             backends: RwLock::default(),
             tun: RwLock::default(),
@@ -80,6 +122,11 @@ impl Runtime {
     /// Resolvers for names the engine doesn't answer itself, tried in order.
     pub fn set_upstream_dns(&self, servers: Vec<SocketAddr>) {
         *self.upstream_dns.write().unwrap() = servers;
+    }
+
+    /// Lets the host answer forwarded DNS queries itself.
+    pub fn set_dns_forwarder(&self, f: Option<Arc<DnsForwarder>>) {
+        *self.forwarder.write().unwrap() = f;
     }
 
     /// Takes ownership of a TUN file descriptor and starts reading it. Any
@@ -112,9 +159,16 @@ impl Runtime {
                     continue;
                 }
                 let Some(rt) = rt.upgrade() else { break };
-                let action = rt.engine().handle_tun_packet(&buf[..n as usize]);
+                let pkt = &buf[..n as usize];
+                let action = rt.engine().handle_tun_packet(pkt);
+                rt.stats.tun_packets.fetch_add(1, Ordering::Relaxed);
                 if let Some(action) = action {
+                    if matches!(action, Action::ToTun(_)) {
+                        rt.stats.local.fetch_add(1, Ordering::Relaxed); // only DNS answers go straight back
+                    }
                     rt.dispatch(action);
+                } else if packet::parse(pkt).is_some_and(|i| i.proto == PROTO_TCP && i.dst == rt.engine().plan().dns_server()) {
+                    rt.stats.dns_tcp.fetch_add(1, Ordering::Relaxed);
                 }
             }
         })?;
@@ -156,16 +210,61 @@ impl Runtime {
     }
 
     fn forward_dns(self: &Arc<Self>, query: Vec<u8>, client: SocketAddrV6) {
+        self.stats.forwarded.fetch_add(1, Ordering::Relaxed);
+        let Some(forwarder) = self.forwarder.read().unwrap().clone() else {
+            return self.ask_upstream_servers(query, client);
+        };
+        let id = self.next_query.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.retain(|_, p| p.since.elapsed() < PENDING_TIMEOUT);
+            pending.insert(id, Pending { query: query.clone(), client, since: Instant::now() });
+        }
+        forwarder(id, &query);
+    }
+
+    /// Delivers the host's answer to a query given to the forwarder. `None`
+    /// means it failed; the upstream servers are tried instead.
+    pub fn dns_answer(self: &Arc<Self>, id: u64, reply: Option<&[u8]>) {
+        let Some(p) = self.pending.lock().unwrap().remove(&id) else { return };
+        match reply {
+            Some(r) if r.len() >= 2 && p.query.len() >= 2 => {
+                let mut r = r.to_vec();
+                r[..2].copy_from_slice(&p.query[..2]); // whoever asked again may have picked its own id
+                self.reply_dns(p.client, &r);
+            }
+            _ => {
+                self.stats.host_failed.fetch_add(1, Ordering::Relaxed);
+                self.ask_upstream_servers(p.query, p.client);
+            }
+        }
+    }
+
+    fn reply_dns(&self, client: SocketAddrV6, reply: &[u8]) {
+        self.stats.answered.fetch_add(1, Ordering::Relaxed);
+        let pkt = self.engine().dns_reply(client, reply);
+        self.write_tun(&pkt);
+    }
+
+    fn ask_upstream_servers(self: &Arc<Self>, query: Vec<u8>, client: SocketAddrV6) {
         let servers = self.upstream_dns.read().unwrap().clone();
         let rt = Arc::downgrade(self);
         let _ = thread::Builder::new().name("meshmux-dns".into()).spawn(move || {
+            let mut problem = "no upstream servers".to_string();
             for server in servers {
-                let Ok(reply) = ask_upstream(&query, server) else { continue };
-                if let Some(rt) = rt.upgrade() {
-                    let pkt = rt.engine().dns_reply(client, &reply);
-                    rt.write_tun(&pkt);
+                match ask_upstream(&query, server) {
+                    Ok(reply) => {
+                        if let Some(rt) = rt.upgrade() {
+                            rt.reply_dns(client, &reply);
+                        }
+                        return;
+                    }
+                    Err(e) => problem = format!("{server}: {e}"),
                 }
-                return;
+            }
+            if let Some(rt) = rt.upgrade() {
+                rt.stats.failed.fetch_add(1, Ordering::Relaxed);
+                *rt.stats.last_error.lock().unwrap() = Some(problem);
             }
         });
     }
@@ -221,6 +320,42 @@ mod tests {
         buf
     }
 
+    #[test]
+    fn the_host_can_answer_forwarded_queries() {
+        let plan = AddressPlan::new("fd00:1:2::".parse().unwrap()).unwrap();
+        let rt = Runtime::new(Engine::new(plan, 1280));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        rt.set_dns_forwarder(Some(Arc::new(move |id, q: &[u8]| log.lock().unwrap().push((id, q.to_vec())))));
+        let (ours, theirs) = socketpair();
+        rt.attach_tun(ours).unwrap();
+        let query = build_query(0x1234, "example.com", TYPE_A);
+        let client = "[fd00:1:2::1]:999".parse().unwrap();
+
+        rt.forward_dns(query.clone(), client);
+        let (id, q) = asked.lock().unwrap().pop().unwrap();
+        assert_eq!(q, query);
+        let mut reply = query.clone();
+        reply[..2].copy_from_slice(&[0, 0]); // the host's resolver used its own id
+        rt.dns_answer(id, Some(&reply));
+        assert_eq!(&recv(theirs)[IPV6_HEADER + 8..][..2], &[0x12, 0x34]);
+        rt.dns_answer(id, Some(&reply)); // a second answer is ignored
+        assert_eq!(rt.stats.answered.load(Ordering::Relaxed), 1);
+
+        // If the host fails, the upstream servers are asked.
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rt.set_upstream_dns(vec![server.local_addr().unwrap()]);
+        rt.forward_dns(query.clone(), client);
+        let (id, _) = asked.lock().unwrap().pop().unwrap();
+        rt.dns_answer(id, None);
+        let mut buf = [0; 512];
+        let (n, from) = server.recv_from(&mut buf).unwrap();
+        server.send_to(&buf[..n], from).unwrap();
+        assert_eq!(&recv(theirs)[IPV6_HEADER + 8..], &query[..]);
+        rt.detach_tun();
+        unsafe { libc::close(theirs) };
+    }
+
     /// A socketpair stands in for the TUN device.
     #[test]
     fn end_to_end_over_a_fake_tun() {
@@ -232,7 +367,8 @@ mod tests {
                 kind: Kind::NetBird,
                 label: "work".into(),
                 mode: Mode::On,
-                slot: 1, overrides: Default::default(),
+                slot: 1,
+                overrides: Default::default(),
             }])
             .unwrap();
         engine.update_network(

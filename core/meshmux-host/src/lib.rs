@@ -412,6 +412,22 @@ impl Controller {
         json!({ "profiles": profiles, "conflicts": e.conflicts(), "exit_node": exit })
     }
 
+    /// Counters for a "why doesn't it work" screen.
+    pub fn diagnostics(&self) -> Value {
+        use std::sync::atomic::Ordering::Relaxed;
+        let s = &self.runtime.stats;
+        json!({
+            "tun_packets": s.tun_packets.load(Relaxed),
+            "dns_local": s.local.load(Relaxed),
+            "dns_forwarded": s.forwarded.load(Relaxed),
+            "dns_answered": s.answered.load(Relaxed),
+            "dns_host_failed": s.host_failed.load(Relaxed),
+            "dns_failed": s.failed.load(Relaxed),
+            "dns_tcp": s.dns_tcp.load(Relaxed),
+            "dns_last_error": *s.last_error.lock().unwrap(),
+        })
+    }
+
     /// Stops all backends and the TUN.
     pub fn shutdown(&self) {
         let ids: Vec<String> = self.running.lock().unwrap().drain().map(|(id, _)| id).collect();

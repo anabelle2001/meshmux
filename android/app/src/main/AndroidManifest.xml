@@ -30,6 +30,8 @@
         android:theme="@style/Theme.MeshMux"
         tools:targetApi="34">
 
+        <activity android:name=".ui.ConnectionCheckActivity" android:exported="false" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

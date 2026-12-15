@@ -73,6 +73,18 @@ public final class MeshMux {
      */
     public static native String status(long handle);
 
+    /**
+     * Makes the core hand DNS queries it can't answer to the host instead of sending them itself, as
+     * {"type":"dns_query","id":N,"query":"hex"} events. Each needs a {@link #dnsAnswer}.
+     */
+    public static native void answerDnsInHost(long handle);
+
+    /** @param reply the DNS message, or null if it couldn't be resolved */
+    public static native void dnsAnswer(long handle, long id, byte[] reply);
+
+    /** Counters since the start: {"tun_packets","dns_forwarded","dns_answered","dns_failed",...}. */
+    public static native String diagnostics(long handle);
+
     /** Stops everything and frees the instance. The handle must not be used afterwards. */
     public static native void destroy(long handle);
 }

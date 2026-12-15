@@ -1,0 +1,8 @@
+<resources>
+    <color name="brand">#98D3C3</color>
+    <color name="on_brand">#00382D</color>
+    <color name="brand_container">#1C5044</color>
+    <color name="on_brand_container">#B4EFDF</color>
+    <color name="selected">#344C45</color>
+    <color name="on_selected">#CEE9E0</color>
+</resources>

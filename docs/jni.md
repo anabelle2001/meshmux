@@ -99,3 +99,13 @@ tell. `exit_node` is null when none is chosen; `active` means internet traffic
 is being sent into that network.
 
 `state` is `off`, `starting`, `needs_login`, `connected`, `stopped` or `error`.
+
+## DNS in the host
+
+After `answerDnsInHost(handle)`, queries the core can't answer arrive as
+`{ "type": "dns_query", "id": 7, "query": "<hex>" }` events. Answer each with
+`dnsAnswer(handle, id, replyBytes)`, or null if it failed; the core then asks the
+`setUpstreamDns` servers itself. The app uses Android's `DnsResolver`
+(`service/HostDns.java`).
+
+`diagnostics(handle)` returns counters for the Connection check screen.

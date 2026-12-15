@@ -2,4 +2,9 @@
     <color name="brand">#2E6B5E</color>
     <color name="launcher_background">#1F4A41</color>
     <color name="warning">#F2B200</color>
+    <color name="on_brand">#FFFFFF</color>
+    <color name="brand_container">#B4EFDF</color>
+    <color name="on_brand_container">#00201A</color>
+    <color name="selected">#CEE9E0</color>
+    <color name="on_selected">#07201A</color>
 </resources>
