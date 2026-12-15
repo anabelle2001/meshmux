@@ -1,5 +1,9 @@
 package dev.meshmux.model;
 
+import java.util.Iterator;
+import java.util.Map;
+import java.util.TreeMap;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -11,6 +15,9 @@ public final class Profile {
     public static final String MODE_OFF = "off";
     public static final String MODE_QUALIFIED = "qualified";
     public static final String MODE_ON = "on";
+
+    public static final String QUALIFIED_DEVICE = "qualified";
+    public static final String IGNORE_DEVICE = "ignore";
 
     public static final String DEFAULT_MANAGEMENT_URL = "https://api.netbird.io:443";
 
@@ -28,6 +35,8 @@ public final class Profile {
     // Tailscale
     public String controlUrl = "";
     public String authKey = "";
+    /** Per-device collision decisions: device id -> {@link #QUALIFIED_DEVICE} or {@link #IGNORE_DEVICE}. */
+    public final Map<String, String> overrides = new TreeMap<>();
 
     public Profile copy() {
         try {
@@ -59,6 +68,7 @@ public final class Profile {
         o.put("setup_key", setupKey);
         o.put("control_url", controlUrl);
         o.put("auth_key", authKey);
+        o.put("overrides", new JSONObject(overrides));
         return o;
     }
 
@@ -75,6 +85,13 @@ public final class Profile {
         p.setupKey = o.optString("setup_key", "");
         p.controlUrl = o.optString("control_url", "");
         p.authKey = o.optString("auth_key", "");
+        JSONObject ov = o.optJSONObject("overrides");
+        if (ov != null) {
+            for (Iterator<String> it = ov.keys(); it.hasNext(); ) {
+                String device = it.next();
+                p.overrides.put(device, ov.getString(device));
+            }
+        }
         return p;
     }
 
@@ -96,6 +113,7 @@ public final class Profile {
         o.put("mode", mode);
         o.put("slot", slot);
         o.put("backend", backend);
+        o.put("overrides", new JSONObject(overrides));
         return o;
     }
 }

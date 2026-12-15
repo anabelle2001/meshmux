@@ -49,6 +49,29 @@ public class ProfileStoreTest {
     }
 
     @Test
+    public void switchExitNodeAndDecisionsAreKept() throws Exception {
+        ProfileStore s = open();
+        assertTrue(s.enabled());
+        Profile a = netbird(s, "a");
+        a.mode = Profile.MODE_ON;
+        a.overrides.put("nas.netbird.cloud", Profile.QUALIFIED_DEVICE);
+        s.add(a);
+        s.setEnabled(false);
+        s.setExitNode(new ExitChoice(a.id, "gw", "Gateway"));
+        s.save();
+
+        ProfileStore s2 = open();
+        assertFalse(s2.enabled());
+        assertFalse("off means off, whatever the modes", s2.anyActive());
+        assertEquals(Profile.MODE_ON, s2.find(a.id).mode);
+        assertEquals("Gateway", s2.exitNode().name);
+        assertEquals("qualified", new JSONArray(s2.toCoreJson()).getJSONObject(0).getJSONObject("overrides")
+                .getString("nas.netbird.cloud"));
+        s2.remove(a.id);
+        assertNull("its exit node goes with it", s2.exitNode());
+    }
+
+    @Test
     public void slotsAreNeverReused() throws Exception {
         ProfileStore s = open();
         Profile a = netbird(s, "a"), b = netbird(s, "b");

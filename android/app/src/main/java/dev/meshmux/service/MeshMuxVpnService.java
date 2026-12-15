@@ -85,6 +85,12 @@ public final class MeshMuxVpnService extends VpnService {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (!repo.anyActive()) {
+            // Always-on VPN starts us even when the main switch or every profile is off.
+            shutdown();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         repo.setServiceRunning(true);
         if (session == null && !startCore()) {
             shutdown();

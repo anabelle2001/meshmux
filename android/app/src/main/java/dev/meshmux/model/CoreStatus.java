@@ -12,55 +12,133 @@ import org.json.JSONObject;
 
 /** Parsed form of MeshMux.status() (docs/jni.md). */
 public final class CoreStatus {
-    public static final CoreStatus EMPTY = new CoreStatus(Collections.emptyMap(), Collections.emptyList());
+    public static final CoreStatus EMPTY = new CoreStatus(Collections.emptyMap(), Collections.emptyList(), null);
 
     public static final class ProfileStatus {
-        public final String id;
-        public final String state;
-        public final String address;
-        public final String loginUrl;
-        public final String error;
+        public final String id, state, address, loginUrl, error;
         public final int peers;
-        /** How to reach each peer from this device (qualified names in Qualified mode). */
-        public final List<String> peerNames;
+        public final List<Device> devices;
+        public final List<ExitNode> exitNodes;
 
-        ProfileStatus(String id, String state, String address, String loginUrl, String error, int peers) {
-            this(id, state, address, loginUrl, error, peers, Collections.emptyList());
+        ProfileStatus(JSONObject o) throws JSONException {
+            id = o.getString("id");
+            state = optStr(o, "state");
+            address = optStr(o, "address");
+            loginUrl = optStr(o, "login_url");
+            error = optStr(o, "error");
+            peers = o.optInt("peers", 0);
+            devices = list(o, "devices", Device::new);
+            exitNodes = list(o, "exit_nodes", ExitNode::new);
         }
 
-        ProfileStatus(String id, String state, String address, String loginUrl, String error, int peers,
-                List<String> peerNames) {
-            this.id = id;
-            this.state = state;
-            this.address = address;
-            this.loginUrl = loginUrl;
-            this.error = error;
-            this.peers = peers;
-            this.peerNames = peerNames;
+        public Device device(String deviceId) {
+            for (Device d : devices) if (d.id.equals(deviceId)) return d;
+            return null;
         }
     }
 
-    public static final class Conflict {
-        public final String winner;
-        public final String loser;
-        public final String reasonKind;
-        /** The reason object minus "kind", flattened to "key value" text, e.g. "addr 100.64.0.5". */
-        public final String reasonDetail;
+    /** One device on a network, and how to reach it from here. */
+    public static final class Device {
+        /** The network's own name for it; the key for {@link Profile#overrides}. */
+        public final String id;
+        public final String name;
+        /** Null when the network can't tell. */
+        public final Boolean online;
+        /** What works from this phone, in the profile's current mode. Null if nothing does. */
+        public final String dns, v4, v6;
+        /** Its addresses inside its own network. */
+        public final String networkV4, networkV6;
+        public final String qualifiedName;
+        public final boolean qualified;
+        /** {@link Profile#QUALIFIED_DEVICE}, {@link Profile#IGNORE_DEVICE} or null. */
+        public final String override;
+        public final List<Collision> collisions;
 
-        Conflict(String winner, String loser, String reasonKind, String reasonDetail) {
-            this.winner = winner;
-            this.loser = loser;
-            this.reasonKind = reasonKind;
-            this.reasonDetail = reasonDetail;
+        Device(JSONObject o) throws JSONException {
+            id = o.getString("id");
+            name = o.optString("name", id);
+            online = o.has("online") && !o.isNull("online") ? o.getBoolean("online") : null;
+            dns = optStr(o, "dns");
+            v4 = optStr(o, "v4");
+            v6 = optStr(o, "v6");
+            networkV4 = optStr(o, "network_v4");
+            networkV6 = optStr(o, "network_v6");
+            qualifiedName = optStr(o, "qualified_name");
+            qualified = o.optBoolean("qualified");
+            override = optStr(o, "override");
+            collisions = list(o, "collisions", Collision::new);
+        }
+
+        /** An address collision the user hasn't decided about. */
+        public boolean needsDecision() {
+            return !collisions.isEmpty() && override == null;
+        }
+    }
+
+    /** Another network's device with the same address. */
+    public static final class Collision {
+        public final String profile, device;
+        public final List<String> addresses;
+        /** Whether the address reaches the other device rather than this one. */
+        public final boolean otherWins;
+
+        Collision(JSONObject o) throws JSONException {
+            profile = o.getString("profile");
+            device = o.getString("peer");
+            addresses = strings(o, "addrs");
+            otherWins = o.optBoolean("other_wins");
+        }
+    }
+
+    /** A way out to the internet offered by a network. */
+    public static final class ExitNode {
+        public final String id, name;
+        /** Ids of the devices that provide it. */
+        public final List<String> devices;
+
+        ExitNode(JSONObject o) throws JSONException {
+            id = o.getString("id");
+            name = o.optString("name", id);
+            devices = strings(o, "peers");
+        }
+    }
+
+    /** The exit node in use. */
+    public static final class Exit {
+        /** Internet traffic is going into that network. */
+        public final boolean active;
+        /** The network still offers it. */
+        public final boolean offered;
+
+        Exit(JSONObject o) {
+            active = o.optBoolean("active");
+            offered = o.optBoolean("offered");
+        }
+    }
+
+    /** Two networks overlap; the winner is higher in the list. */
+    public static final class Conflict {
+        public final String winner, loser;
+        /** "prefix" or "peer_addresses". */
+        public final String reason;
+
+        Conflict(JSONObject o) {
+            winner = optStr(o, "winner");
+            loser = optStr(o, "loser");
+            JSONObject r = o.optJSONObject("reason");
+            reason = r == null ? null : optStr(r, "kind");
         }
     }
 
     public final Map<String, ProfileStatus> profiles;
     public final List<Conflict> conflicts;
+    /** Null if no exit node is chosen. */
+    public final Exit exit;
 
-    private CoreStatus(Map<String, ProfileStatus> profiles, List<Conflict> conflicts) {
+    private CoreStatus(Map<String, ProfileStatus> profiles, List<Conflict> conflicts, Exit exit) {
         this.profiles = profiles;
         this.conflicts = conflicts;
+        this.exit = exit;
     }
 
     public ProfileStatus get(String id) {
@@ -70,58 +148,32 @@ public final class CoreStatus {
     public static CoreStatus parse(String json) throws JSONException {
         JSONObject o = new JSONObject(json);
         Map<String, ProfileStatus> map = new HashMap<>();
-        JSONArray ps = o.optJSONArray("profiles");
-        if (ps != null) {
-            for (int i = 0; i < ps.length(); i++) {
-                JSONObject p = ps.getJSONObject(i);
-                String id = p.getString("id");
-                List<String> names = new ArrayList<>();
-                JSONArray pn = p.optJSONArray("peer_names");
-                if (pn != null) {
-                    for (int j = 0; j < pn.length(); j++) names.add(pn.getString(j));
-                }
-                map.put(id, new ProfileStatus(id, optStr(p, "state"), optStr(p, "address"),
-                        optStr(p, "login_url"), optStr(p, "error"), p.optInt("peers", 0), names));
-            }
-        }
-        List<Conflict> conflicts = new ArrayList<>();
-        JSONArray cs = o.optJSONArray("conflicts");
-        if (cs != null) {
-            for (int i = 0; i < cs.length(); i++) {
-                JSONObject c = cs.getJSONObject(i);
-                JSONObject r = c.optJSONObject("reason");
-                String kind = r == null ? null : optStr(r, "kind");
-                StringBuilder detail = new StringBuilder();
-                if (r != null) {
-                    for (java.util.Iterator<String> it = r.keys(); it.hasNext(); ) {
-                        String k = it.next();
-                        if (k.equals("kind")) continue;
-                        if (detail.length() > 0) detail.append(", ");
-                        detail.append(k).append(' ').append(summarize(r.opt(k)));
-                    }
-                }
-                conflicts.add(new Conflict(optStr(c, "winner"), optStr(c, "loser"), kind, detail.toString()));
-            }
-        }
-        return new CoreStatus(Collections.unmodifiableMap(map), Collections.unmodifiableList(conflicts));
+        for (ProfileStatus p : list(o, "profiles", ProfileStatus::new)) map.put(p.id, p);
+        JSONObject exit = o.optJSONObject("exit_node");
+        return new CoreStatus(Collections.unmodifiableMap(map), list(o, "conflicts", Conflict::new),
+                exit == null ? null : new Exit(exit));
     }
 
-    /** Lists show at most three items, e.g. "100.64.0.5, 100.64.0.6, 100.64.0.7 and 9 more". */
-    static String summarize(Object value) {
-        if (!(value instanceof JSONArray)) return String.valueOf(value);
-        JSONArray a = (JSONArray) value;
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < Math.min(3, a.length()); i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(a.opt(i));
-        }
-        if (a.length() > 3) sb.append(" and ").append(a.length() - 3).append(" more");
-        return sb.toString();
+    private interface Parser<T> {
+        T parse(JSONObject o) throws JSONException;
+    }
+
+    private static <T> List<T> list(JSONObject o, String key, Parser<T> parser) throws JSONException {
+        JSONArray a = o.optJSONArray(key);
+        List<T> out = new ArrayList<>();
+        if (a != null) for (int i = 0; i < a.length(); i++) out.add(parser.parse(a.getJSONObject(i)));
+        return Collections.unmodifiableList(out);
+    }
+
+    private static List<String> strings(JSONObject o, String key) throws JSONException {
+        JSONArray a = o.optJSONArray(key);
+        List<String> out = new ArrayList<>();
+        if (a != null) for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
+        return Collections.unmodifiableList(out);
     }
 
     /** Like optString, but JSON null and missing both give Java null. */
     static String optStr(JSONObject o, String key) {
-        if (!o.has(key) || o.isNull(key)) return null;
-        return o.optString(key, null);
+        return !o.has(key) || o.isNull(key) ? null : o.optString(key, null);
     }
 }

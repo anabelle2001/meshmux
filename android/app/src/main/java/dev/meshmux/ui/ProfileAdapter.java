@@ -4,6 +4,8 @@ import android.content.Context;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -33,6 +35,10 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         void onEdit(Profile p);
 
         void onLogin(Profile p, String url);
+
+        void onDevice(Profile p, CoreStatus.Device d);
+
+        void onCollision(Profile p, CoreStatus.Device d);
     }
 
     private final Callbacks callbacks;
@@ -40,6 +46,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     private CoreStatus status = CoreStatus.EMPTY;
     private Map<String, String> loginUrls = new HashMap<>();
     private final Set<String> expanded = new HashSet<>(); // profiles whose peer list is shown
+    private boolean enabled = true;
     private int dragFrom = -1, dragTo = -1;
 
     ProfileAdapter(Callbacks callbacks) {
@@ -50,6 +57,11 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         if (dragFrom >= 0) return; // don't fight an ongoing drag; the commit brings a fresh list
         profiles = new ArrayList<>(ps);
         notifyDataSetChanged();
+    }
+
+    void setEnabled(boolean on) {
+        enabled = on;
+        notifyItemRangeChanged(0, profiles.size());
     }
 
     void setStatus(CoreStatus s) {
@@ -95,7 +107,8 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     }
 
     final class Holder extends RecyclerView.ViewHolder {
-        final TextView name, subtitle, statusText, peers;
+        final TextView name, subtitle, statusText;
+        final LinearLayout devices;
         final MaterialButtonToggleGroup mode;
         final MaterialButton login, up, down;
         boolean binding;
@@ -106,7 +119,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             name = v.findViewById(R.id.name);
             subtitle = v.findViewById(R.id.subtitle);
             statusText = v.findViewById(R.id.status);
-            peers = v.findViewById(R.id.peers);
+            devices = v.findViewById(R.id.devices);
             mode = v.findViewById(R.id.mode);
             login = v.findViewById(R.id.login);
             up = v.findViewById(R.id.move_up);
@@ -142,7 +155,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             down.setEnabled(position < profiles.size() - 1);
 
             CoreStatus.ProfileStatus s = status.get(p.id);
-            boolean hasPeers = s != null && "connected".equals(s.state) && !s.peerNames.isEmpty()
+            boolean hasPeers = enabled && s != null && "connected".equals(s.state) && !s.devices.isEmpty()
                     && !Profile.MODE_OFF.equals(p.mode);
             boolean open = hasPeers && expanded.contains(p.id);
             String text = describe(c, p, s);
@@ -152,19 +165,53 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
                 notifyItemChanged(getBindingAdapterPosition());
             });
             statusText.setClickable(hasPeers); // otherwise taps fall through to the card
-            peers.setVisibility(open ? View.VISIBLE : View.GONE);
-            peers.setText(open ? String.join("\n", s.peerNames) : "");
+            devices.setVisibility(open ? View.VISIBLE : View.GONE);
+            bindDevices(p, open ? s.devices : Collections.emptyList());
             String url = loginUrls.get(p.id);
             if (url == null && s != null) url = s.loginUrl;
             final String loginUrl = url;
-            login.setVisibility(loginUrl != null && !Profile.MODE_OFF.equals(p.mode) ? View.VISIBLE : View.GONE);
+            login.setVisibility(enabled && loginUrl != null && !Profile.MODE_OFF.equals(p.mode) ? View.VISIBLE : View.GONE);
             login.setOnClickListener(x -> callbacks.onLogin(p, loginUrl));
             binding = false;
         }
+
+        /** Reuses the rows from last time; the list is rebound on every status change. */
+        void bindDevices(Profile p, List<CoreStatus.Device> list) {
+            while (devices.getChildCount() > list.size()) devices.removeViewAt(devices.getChildCount() - 1);
+            for (int i = 0; i < list.size(); i++) {
+                View row = devices.getChildAt(i);
+                if (row == null) {
+                    row = LayoutInflater.from(devices.getContext()).inflate(R.layout.item_device, devices, false);
+                    row.setTag(new DeviceRow(row));
+                    devices.addView(row);
+                }
+                CoreStatus.Device d = list.get(i);
+                DeviceRow r = (DeviceRow) row.getTag();
+                r.name.setText(d.dns == null ? d.name : d.dns);
+                r.online.setImageResource(DeviceMenu.onlineIcon(d));
+                r.online.setContentDescription(devices.getContext().getString(DeviceMenu.onlineText(d)));
+                r.collision.setVisibility(d.needsDecision() ? View.VISIBLE : View.GONE);
+                r.collision.setOnClickListener(x -> callbacks.onCollision(p, d));
+                row.setOnClickListener(x -> callbacks.onDevice(p, d));
+            }
+        }
     }
 
-    static String describe(Context c, Profile p, CoreStatus.ProfileStatus s) {
+    private static final class DeviceRow {
+        final ImageView online;
+        final TextView name;
+        final View collision;
+
+        DeviceRow(View v) {
+            online = v.findViewById(R.id.online);
+            name = v.findViewById(R.id.device_name);
+            collision = v.findViewById(R.id.collision);
+        }
+    }
+
+    private String describe(Context c, Profile p, CoreStatus.ProfileStatus s) {
         if (Profile.MODE_OFF.equals(p.mode)) return c.getString(R.string.state_off);
+        if (!enabled) return c.getString(R.string.state_disabled);
         if (s == null) return c.getString(R.string.state_not_running);
         StringBuilder sb = new StringBuilder(s.state == null ? "?" : s.state.replace('_', ' '));
         if (s.address != null) sb.append(" · ").append(s.address);

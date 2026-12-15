@@ -20,6 +20,10 @@ public final class CoreSession {
         if (handle != 0) MeshMux.setProfiles(handle, json);
     }
 
+    public synchronized void setExitNode(String json) {
+        if (handle != 0) MeshMux.setExitNode(handle, json);
+    }
+
     public synchronized String vpnConfig() {
         return handle != 0 ? MeshMux.vpnConfig(handle) : null;
     }

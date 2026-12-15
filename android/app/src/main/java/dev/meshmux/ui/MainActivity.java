@@ -22,8 +22,11 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
 
 import com.google.android.material.appbar.MaterialToolbar;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton;
+import com.google.android.material.materialswitch.MaterialSwitch;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -32,8 +35,10 @@ import dev.meshmux.R;
 import dev.meshmux.Repository;
 import dev.meshmux.core.NativeCore;
 import dev.meshmux.model.CoreStatus;
+import dev.meshmux.model.ExitChoice;
 import dev.meshmux.model.Profile;
 import dev.meshmux.service.MeshMuxVpnService;
+import dev.meshmux.service.SystemVpn;
 
 /** The profile list. Also decides when the VPN service runs: whenever any profile isn't Off. */
 public final class MainActivity extends AppCompatActivity implements ProfileAdapter.Callbacks {
@@ -41,12 +46,18 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     private Repository repo;
     private ProfileAdapter adapter;
-    private TextView nativeBanner, errorBanner, conflictBanner, emptyText;
+    private TextView nativeBanner, errorBanner, conflictBanner, emptyText, exitText, blockedText;
+    private View blockedBanner;
+    private MaterialSwitch mainSwitch;
+    private DeviceMenu deviceMenu;
+    /** "Block connections without VPN" is on and nothing carries the blocked traffic. */
+    private boolean blocked;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
             repo.refreshStatus();
+            updateBlocked();
             handler.postDelayed(this, POLL_MS);
         }
     };
@@ -62,7 +73,7 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
                     syncService();
                 } else {
                     consentDeclined = true;
-                    repo.postError(getString(R.string.vpn_consent_declined));
+                    showConsentHelp();
                 }
             });
 
@@ -82,6 +93,17 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
         errorBanner = findViewById(R.id.error_banner);
         conflictBanner = findViewById(R.id.conflict_banner);
         emptyText = findViewById(R.id.empty_text);
+        exitText = findViewById(R.id.exit_text);
+        blockedBanner = findViewById(R.id.blocked_banner);
+        blockedText = findViewById(R.id.blocked_text);
+        mainSwitch = findViewById(R.id.main_switch);
+        deviceMenu = new DeviceMenu(this, repo);
+        findViewById(R.id.exit_row).setOnClickListener(v -> chooseExitNode());
+        findViewById(R.id.blocked_fix).setOnClickListener(v -> showBlockedHelp(null));
+        mainSwitch.setOnClickListener(v -> {
+            consentDeclined = false;
+            repo.setEnabled(mainSwitch.isChecked());
+        });
 
         RecyclerView list = findViewById(R.id.profile_list);
         list.setLayoutManager(new LinearLayoutManager(this));
@@ -121,11 +143,21 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
             adapter.setProfiles(profiles);
             emptyText.setVisibility(profiles.isEmpty() ? View.VISIBLE : View.GONE);
             updateConflicts();
+            updateExit();
             syncService();
         });
+        repo.enabled().observe(this, on -> {
+            mainSwitch.setChecked(on);
+            adapter.setEnabled(on);
+            syncService();
+            updateBlocked();
+        });
+        repo.exitNode().observe(this, x -> updateExit());
         repo.status().observe(this, s -> {
             adapter.setStatus(s);
             updateConflicts();
+            updateExit();
+            updateBlocked();
         });
         repo.loginUrls().observe(this, adapter::setLoginUrls);
         repo.error().observe(this, e -> {
@@ -142,6 +174,7 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
     @Override
     protected void onStart() {
         super.onStart();
+        syncService();
         handler.post(poll);
     }
 
@@ -177,10 +210,98 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
         // A pair usually clashes in several ways at once; the fix is the same, so say it once.
         Set<String> lines = new LinkedHashSet<>();
         for (CoreStatus.Conflict c : s.conflicts) {
+            // Overlapping ranges are harmless until two devices share an address.
+            if (!"peer_addresses".equals(c.reason)) continue;
             lines.add(getString(R.string.conflict_text, nameOf(c.winner), nameOf(c.loser)));
         }
         conflictBanner.setText(String.join("\n\n", lines));
-        conflictBanner.setVisibility(View.VISIBLE);
+        conflictBanner.setVisibility(lines.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    // ---- exit node ----
+
+    private void updateExit() {
+        ExitChoice x = repo.exitNode().getValue();
+        if (x == null) {
+            exitText.setText(R.string.exit_none);
+            return;
+        }
+        CoreStatus s = repo.status().getValue();
+        CoreStatus.Exit state = s == null ? null : s.exit;
+        int text = state == null || !state.active ? R.string.exit_waiting
+                : state.offered ? R.string.exit_via : R.string.exit_gone;
+        exitText.setText(getString(text, x.name, nameOf(x.profile)));
+    }
+
+    private void chooseExitNode() {
+        List<ExitChoice> choices = new ArrayList<>();
+        List<CharSequence> labels = new ArrayList<>();
+        choices.add(null);
+        labels.add(getString(R.string.exit_option_none));
+        ExitChoice current = repo.exitNode().getValue();
+        int checked = 0;
+        CoreStatus s = repo.status().getValue();
+        List<Profile> ps = repo.profiles().getValue();
+        if (s != null && ps != null) {
+            for (Profile p : ps) {
+                CoreStatus.ProfileStatus st = s.get(p.id);
+                if (st == null) continue;
+                for (CoreStatus.ExitNode x : st.exitNodes) {
+                    if (current != null && current.profile.equals(p.id) && current.node.equals(x.id)) checked = choices.size();
+                    choices.add(new ExitChoice(p.id, x.id, x.name));
+                    labels.add(getString(R.string.exit_via, x.name, p.displayName()));
+                }
+            }
+        }
+        if (current != null && checked == 0) { // its network isn't connected; keep it selectable
+            checked = choices.size();
+            choices.add(current);
+            labels.add(getString(R.string.exit_via, current.name, nameOf(current.profile)));
+        }
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this).setTitle(R.string.exit_node);
+        if (choices.size() == 1) {
+            b.setMessage(R.string.exit_no_options).setPositiveButton(android.R.string.ok, null).show();
+            return;
+        }
+        b.setSingleChoiceItems(labels.toArray(new CharSequence[0]), checked, (dialog, which) -> {
+            repo.setExitNode(choices.get(which));
+            dialog.dismiss();
+        }).show();
+    }
+
+    // ---- Android's own VPN switches ----
+
+    private void updateBlocked() {
+        CoreStatus s = repo.status().getValue();
+        boolean exitActive = s != null && s.exit != null && s.exit.active;
+        blocked = !exitActive && SystemVpn.blocksOtherTraffic();
+        blockedBanner.setVisibility(blocked ? View.VISIBLE : View.GONE);
+        blockedText.setText(repo.anyActive() ? R.string.blocked_text : R.string.blocked_text_off);
+    }
+
+    /** Walks through turning off "Block connections without VPN"; {@code login} continues a login. */
+    private void showBlockedHelp(Runnable login) {
+        String steps = getString(R.string.blocked_steps);
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.blocked_title)
+                .setMessage(login == null ? steps : getString(R.string.blocked_login_steps) + steps)
+                .setPositiveButton(R.string.open_vpn_settings, (d, w) -> SystemVpn.openSettings(this));
+        if (login != null) b.setNeutralButton(R.string.login_anyway, (d, w) -> login.run());
+        b.show();
+    }
+
+    private void showConsentHelp() {
+        new MaterialAlertDialogBuilder(this)
+                .setMessage(R.string.vpn_consent_declined)
+                .setPositiveButton(R.string.try_again, (d, w) -> {
+                    consentDeclined = false;
+                    syncService();
+                })
+                .setNeutralButton(R.string.vpn_settings, (d, w) -> {
+                    consentDeclined = false; // ask again on return
+                    SystemVpn.openSettings(this);
+                })
+                .show();
     }
 
     private String nameOf(String id) {
@@ -209,6 +330,19 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     @Override
     public void onLogin(Profile p, String url) {
-        Browser.openLogin(this, url);
+        Runnable open = () -> Browser.openLogin(this, url);
+        updateBlocked();
+        if (blocked) showBlockedHelp(open);
+        else open.run();
+    }
+
+    @Override
+    public void onDevice(Profile p, CoreStatus.Device d) {
+        deviceMenu.show(p, d);
+    }
+
+    @Override
+    public void onCollision(Profile p, CoreStatus.Device d) {
+        deviceMenu.showCollision(p, d);
     }
 }

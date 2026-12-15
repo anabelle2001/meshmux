@@ -33,10 +33,18 @@ public final class MeshMux {
      * {@code backend} object changed.
      *
      * @param profilesJson [{"id","kind":"netbird"|"tailscale","label","mode":"off"|"qualified"|"on",
-     *     "slot":1..65535,"backend":{...mmgo_new config without kind/state_dir...}}]
+     *     "slot":1..65535,"backend":{...mmgo_new config without kind/state_dir...},
+     *     "overrides":{"<device id>":"qualified"|"ignore"}}]
      * @throws IllegalArgumentException if the list is invalid (duplicate label, bad slot, ...)
      */
     public static native void setProfiles(long handle, String profilesJson);
+
+    /**
+     * Sends internet traffic through an exit node, or directly.
+     *
+     * @param json {"profile":"<profile id>","node":"<exit node id>"}, or null for none
+     */
+    public static native void setExitNode(long handle, String json);
 
     /**
      * How the VPN interface should look now: {"mtu":1280,"addresses":[{"addr":"...","prefix_len":64}],
@@ -58,8 +66,7 @@ public final class MeshMux {
     public static native void logout(long handle, String profileId);
 
     /**
-     * Snapshot for the UI: {"profiles":[{"id","state","address","login_url","error","peers":N}],
-     * "conflicts":[{"winner","loser","reason":{"kind":"prefix"|"peer_addresses",...}}]}
+     * Snapshot for the UI; see docs/jni.md.
      */
     public static native String status(long handle);
 

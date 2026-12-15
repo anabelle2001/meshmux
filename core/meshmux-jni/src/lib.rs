@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use meshmux_host::{go_factory, Config, Controller, ProfileSpec};
+use meshmux_host::{go_factory, Config, Controller, ExitChoice, ProfileSpec};
 use jni::objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
@@ -93,6 +93,23 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_setProfiles(mut env: JNIEnv
     // SAFETY: the Java side only passes live handles.
     if let Err(e) = unsafe { instance(handle) }.controller.set_profiles(specs) {
         throw(&mut env, "java/lang/IllegalArgumentException", &e);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_setExitNode(mut env: JNIEnv, _: JClass, handle: jlong, json: JString) {
+    let choice: Option<ExitChoice> = if json.is_null() {
+        None
+    } else {
+        let Some(json) = read_string(&mut env, &json) else { return };
+        match serde_json::from_str(&json) {
+            Ok(c) => Some(c),
+            Err(e) => return throw(&mut env, "java/lang/IllegalArgumentException", &format!("exit node: {e}")),
+        }
+    };
+    // SAFETY: as above.
+    if let Err(e) = unsafe { instance(handle) }.controller.set_exit_node(choice) {
+        throw(&mut env, "java/lang/IllegalStateException", &e);
     }
 }
 

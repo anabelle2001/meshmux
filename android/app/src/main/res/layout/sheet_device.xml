@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="24dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textAppearance="?attr/textAppearanceTitleLarge" />
+
+        <ImageButton
+            android:id="@+id/collision"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/collision_title"
+            android:src="@drawable/ic_warning"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/online"
+            android:layout_width="10dp"
+            android:layout_height="10dp" />
+
+        <TextView
+            android:id="@+id/subtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:textAppearance="?attr/textAppearanceBodyMedium" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/row_dns"
+        style="@style/SheetRow">
+
+        <TextView
+            style="@style/SheetRow.Label"
+            android:text="@string/address_dns" />
+
+        <TextView
+            android:id="@+id/dns"
+            style="@style/SheetRow.Value" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/row_v4"
+        style="@style/SheetRow">
+
+        <TextView
+            style="@style/SheetRow.Label"
+            android:text="@string/address_v4" />
+
+        <TextView
+            android:id="@+id/v4"
+            style="@style/SheetRow.Value" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/row_v6"
+        style="@style/SheetRow">
+
+        <TextView
+            style="@style/SheetRow.Label"
+            android:text="@string/address_v6" />
+
+        <TextView
+            android:id="@+id/v6"
+            style="@style/SheetRow.Value" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/row_own"
+        style="@style/SheetRow">
+
+        <TextView
+            style="@style/SheetRow.Label"
+            android:text="@string/address_own" />
+
+        <TextView
+            android:id="@+id/own"
+            style="@style/SheetRow.Value" />
+    </LinearLayout>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/tap_to_copy"
+        android:textAppearance="?attr/textAppearanceBodySmall" />
+
+    <TextView
+        android:id="@+id/decision"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:textAppearance="?attr/textAppearanceBodyMedium"
+        android:visibility="gone" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/undo"
+        style="?attr/materialButtonOutlinedStyle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/undo_decision"
+        android:visibility="gone" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/use_exit"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:visibility="gone" />
+</LinearLayout>
+</androidx.core.widget.NestedScrollView>

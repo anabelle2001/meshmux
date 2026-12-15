@@ -95,7 +95,8 @@ func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 	}
 
 	mtu := uint16(i.cfg.MTU)
-	port := 0 // random: several instances share the host's UDP ports
+	lazy := false // connecting only on demand would leave peers' online state unknown
+	port := 0     // random: several instances share the host's UDP ports
 	name := i.ifName()
 	opts := embed.Options{
 		DeviceName:    i.cfg.Hostname,
@@ -106,6 +107,8 @@ func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 		MTU:           &mtu,
 		WireguardPort: &port,
 		InterfaceName: name,
+
+		LazyConnectionEnabled: &lazy,
 		TUN: func() (wgbackend.TUN, error) {
 			return i.pipe.OpenNetBird(name), nil
 		},

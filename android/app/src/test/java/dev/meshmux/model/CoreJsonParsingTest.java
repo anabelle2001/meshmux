@@ -2,6 +2,7 @@ package dev.meshmux.model;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.net.InetAddress;
 import java.util.Arrays;
@@ -25,8 +26,28 @@ public class CoreJsonParsingTest {
         CoreStatus.Conflict c = s.conflicts.get(0);
         assertEquals("b2", c.winner);
         assertEquals("c3", c.loser);
-        assertEquals("peer_addresses", c.reasonKind);
-        assertEquals("addrs 100.64.0.5", c.reasonDetail);
+        assertEquals("peer_addresses", c.reason);
+        assertNull(s.exit);
+    }
+
+    @Test
+    public void devicesAndExitNodes() throws Exception {
+        CoreStatus s = CoreStatus.parse("{ \"profiles\": [ { \"id\": \"a1\", \"state\": \"connected\", \"devices\": [ "
+                + "{ \"id\": \"nas.netbird.cloud\", \"name\": \"nas\", \"online\": null, \"dns\": \"nas.netbird.cloud\", "
+                + "\"v4\": \"100.64.0.5\", \"v6\": null, \"network_v4\": \"100.64.0.5\", \"qualified\": false, "
+                + "\"qualified_name\": \"nas.work.netbird6\", \"override\": null, \"collisions\": [ "
+                + "{ \"profile\": \"b2\", \"peer\": \"pc.netbird.cloud\", \"addrs\": [\"100.64.0.5\"], \"other_wins\": true } ] } ],"
+                + " \"exit_nodes\": [ { \"id\": \"gw\", \"name\": \"gw\", \"peers\": [\"nas.netbird.cloud\"] } ] } ],"
+                + " \"exit_node\": { \"profile\": \"a1\", \"node\": \"gw\", \"active\": true, \"offered\": true } }");
+        CoreStatus.Device d = s.get("a1").device("nas.netbird.cloud");
+        assertNull("unknown is not offline", d.online);
+        assertEquals("100.64.0.5", d.v4);
+        assertNull(d.v6);
+        assertTrue(d.needsDecision());
+        assertTrue(d.collisions.get(0).otherWins);
+        assertEquals("pc.netbird.cloud", d.collisions.get(0).device);
+        assertEquals(Arrays.asList("nas.netbird.cloud"), s.get("a1").exitNodes.get(0).devices);
+        assertTrue(s.exit.active && s.exit.offered);
     }
 
     @Test

@@ -27,6 +27,8 @@ public final class ProfileStore {
     private String ulaPrefix;
     private int nextSlot = 1;
     private final List<Profile> profiles = new ArrayList<>();
+    private boolean enabled = true;
+    private ExitChoice exitNode;
 
     /** Loads {@code file} if it exists. A new store gets a fresh ULA prefix, saved immediately. */
     public ProfileStore(File file, Random random) throws IOException {
@@ -51,6 +53,24 @@ public final class ProfileStore {
 
     public int nextSlot() {
         return nextSlot;
+    }
+
+    /** The main switch. Off disconnects everything but keeps every profile's mode. */
+    public boolean enabled() {
+        return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+    }
+
+    /** Null for a direct internet connection. */
+    public ExitChoice exitNode() {
+        return exitNode;
+    }
+
+    public void setExitNode(ExitChoice choice) {
+        exitNode = choice;
     }
 
     public List<Profile> profiles() {
@@ -96,6 +116,7 @@ public final class ProfileStore {
     }
 
     public boolean remove(String id) {
+        if (exitNode != null && exitNode.profile.equals(id)) exitNode = null;
         return profiles.removeIf(p -> p.id.equals(id));
     }
 
@@ -114,7 +135,9 @@ public final class ProfileStore {
         return false;
     }
 
+    /** Whether there is anything to connect. */
     public boolean anyActive() {
+        if (!enabled) return false;
         for (Profile p : profiles) if (!Profile.MODE_OFF.equals(p.mode)) return true;
         return false;
     }
@@ -135,6 +158,8 @@ public final class ProfileStore {
         o.put("version", 1);
         o.put("ula_prefix", ulaPrefix);
         o.put("next_slot", nextSlot);
+        o.put("enabled", enabled);
+        if (exitNode != null) o.put("exit_node", exitNode.toJson());
         JSONArray a = new JSONArray();
         for (Profile p : profiles) a.put(p.toJson());
         o.put("profiles", a);
@@ -144,6 +169,8 @@ public final class ProfileStore {
     private void fromJson(JSONObject o) throws JSONException {
         ulaPrefix = o.has("ula_prefix") ? o.getString("ula_prefix") : null;
         nextSlot = o.optInt("next_slot", 1);
+        enabled = o.optBoolean("enabled", true);
+        exitNode = o.has("exit_node") ? ExitChoice.fromJson(o.getJSONObject("exit_node")) : null;
         profiles.clear();
         JSONArray a = o.optJSONArray("profiles");
         if (a != null) {

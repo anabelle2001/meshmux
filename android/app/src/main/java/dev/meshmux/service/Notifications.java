@@ -52,7 +52,9 @@ public final class Notifications {
     /** Needs POST_NOTIFICATIONS on API 33+; silently does nothing without it. */
     @SuppressWarnings("MissingPermission")
     static void showLogin(Context c, String profileId, String profileName, String url) {
-        Intent view = Browser.loginIntent(c, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // If the page can't load, go to the app, which explains why.
+        Intent view = (SystemVpn.blocksOtherTraffic() ? new Intent(c, MainActivity.class) : Browser.loginIntent(c, url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(c, loginId(profileId), view,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new NotificationCompat.Builder(c, CHANNEL_LOGIN)

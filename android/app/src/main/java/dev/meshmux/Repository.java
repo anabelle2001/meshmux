@@ -23,6 +23,7 @@ import org.json.JSONObject;
 
 import dev.meshmux.core.CoreSession;
 import dev.meshmux.model.CoreStatus;
+import dev.meshmux.model.ExitChoice;
 import dev.meshmux.model.Profile;
 import dev.meshmux.model.ProfileStore;
 
@@ -53,6 +54,9 @@ public final class Repository {
     private final MutableLiveData<CoreStatus> status = new MutableLiveData<>(CoreStatus.EMPTY);
     private final Map<String, String> loginUrlMap = new HashMap<>(); // main thread only
     private final MutableLiveData<Map<String, String>> loginUrls = new MutableLiveData<>(new HashMap<>());
+    private final MutableLiveData<Boolean> enabled = new MutableLiveData<>();
+    private final MutableLiveData<ExitChoice> exitNode = new MutableLiveData<>();
+    private String lastStatus; // core thread only
     private final MutableLiveData<String> error = new MutableLiveData<>(null);
 
     private Repository(Context app) {
@@ -64,6 +68,8 @@ public final class Repository {
             throw new IllegalStateException("cannot load profiles", e);
         }
         profiles.setValue(snapshot());
+        enabled.setValue(store.enabled());
+        exitNode.setValue(store.exitNode());
     }
 
     // ---- profiles ----
@@ -117,6 +123,42 @@ public final class Repository {
         changed();
     }
 
+    /** The main switch. */
+    public LiveData<Boolean> enabled() {
+        return enabled;
+    }
+
+    public void setEnabled(boolean on) {
+        synchronized (this) {
+            if (store.enabled() == on) return;
+            store.setEnabled(on);
+        }
+        changed();
+    }
+
+    /** The chosen exit node, or null. */
+    public LiveData<ExitChoice> exitNode() {
+        return exitNode;
+    }
+
+    public void setExitNode(ExitChoice choice) {
+        synchronized (this) {
+            store.setExitNode(choice);
+        }
+        changed();
+    }
+
+    /** Decides about one device's address collision; null undoes the decision. */
+    public void setOverride(String id, String device, String decision) {
+        synchronized (this) {
+            Profile p = store.find(id);
+            if (p == null) return;
+            if (decision == null) p.overrides.remove(device);
+            else p.overrides.put(device, decision);
+        }
+        changed();
+    }
+
     public void move(int from, int to) {
         synchronized (this) {
             int n = store.profiles().size();
@@ -156,6 +198,10 @@ public final class Repository {
                 error.postValue("Couldn't save profiles: " + e.getMessage());
             }
         }
+        synchronized (this) {
+            enabled.postValue(store.enabled());
+            exitNode.postValue(store.exitNode());
+        }
         profiles.postValue(snapshot());
         pushProfiles();
     }
@@ -187,7 +233,7 @@ public final class Repository {
 
     public void detachSession() {
         session = null;
-        status.postValue(CoreStatus.EMPTY);
+        refreshStatus();
     }
 
     public CoreSession session() {
@@ -207,13 +253,16 @@ public final class Repository {
             CoreSession s = session;
             if (s == null) return;
             String json;
+            ExitChoice exit;
             synchronized (Repository.this) {
                 json = store.toCoreJson();
+                exit = store.exitNode();
             }
             try {
                 s.setProfiles(json);
+                s.setExitNode(exit == null ? null : exit.toJson().toString());
                 error.postValue(null);
-            } catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException | JSONException e) {
                 error.postValue("The core rejected the profile list: " + e.getMessage());
             } catch (RuntimeException e) {
                 Log.e(TAG, "setProfiles", e);
@@ -236,11 +285,14 @@ public final class Repository {
     private void refreshStatusNow() {
         CoreSession s = session;
         if (s == null) {
+            lastStatus = null;
             status.postValue(CoreStatus.EMPTY);
             return;
         }
         try {
             String json = s.status();
+            if (json != null && json.equals(lastStatus)) return; // polled often, rarely different
+            lastStatus = json;
             status.postValue(json == null ? CoreStatus.EMPTY : CoreStatus.parse(json));
         } catch (JSONException | RuntimeException e) {
             Log.w(TAG, "status", e);

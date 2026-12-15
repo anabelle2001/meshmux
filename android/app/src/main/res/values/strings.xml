@@ -8,8 +8,10 @@
 
     <string name="native_missing">The networking core is missing from this build, so nothing can connect.\n(%1$s)</string>
     <string name="vpn_revoked">The VPN was turned off by the system or another VPN app.</string>
-    <string name="vpn_consent_declined">VPN permission was not granted. Change a profile\'s mode to ask again.</string>
-    <string name="conflict_text">%1$s and %2$s use some of the same addresses. Those go to %1$s, which is higher in the list. Set %2$s to Qualified to reach both.</string>
+    <string name="vpn_consent_declined">Android didn\'t give meshmux permission to set up a VPN. If another VPN app is set to \u201cAlways-on\u201d, turn that off in VPN settings first.</string>
+    <string name="vpn_settings">VPN settings</string>
+    <string name="try_again">Try again</string>
+    <string name="conflict_text">%1$s and %2$s use some of the same addresses. Those go to %1$s, which is higher in the list. Tap \u26A0 next to a device to choose, or set %2$s to Qualified to reach all of both.</string>
     <string name="empty_profiles">No profiles yet. Add a NetBird or Tailscale account.</string>
     <string name="add_profile">Add profile</string>
 
@@ -53,4 +55,48 @@
     <string name="login_shared_session">Check the account: this browser may reuse one you\'re already signed in to.</string>
     <string name="peers_show">%1$s ▾</string>
     <string name="peers_hide">%1$s ▴</string>
+
+    <string name="main_switch">meshmux on or off</string>
+    <string name="state_disabled">meshmux is off</string>
+
+    <string name="exit_node">Exit node</string>
+    <string name="exit_none">None: internet traffic goes out directly</string>
+    <string name="exit_option_none">None</string>
+    <string name="exit_via">%1$s \u00B7 %2$s</string>
+    <string name="exit_waiting">%1$s \u00B7 %2$s\nNot connected, so internet traffic goes out directly</string>
+    <string name="exit_gone">%1$s \u00B7 %2$s\nNot available, so internet traffic is blocked</string>
+    <string name="exit_no_options">None of your connected networks offers an exit node. One has to be set up in the network\'s admin panel first.</string>
+    <string name="exit_use">Use as exit node</string>
+    <string name="exit_stop">Stop using as exit node</string>
+
+    <string name="online">Online</string>
+    <string name="offline">Offline</string>
+    <string name="online_unknown">Not known to be online</string>
+    <string name="device_subtitle">%1$s \u00B7 %2$s</string>
+    <string name="address_dns">Name</string>
+    <string name="address_v4">IPv4</string>
+    <string name="address_v6">IPv6</string>
+    <string name="address_own">Address inside its own network</string>
+    <string name="tap_to_copy">Tap an address to copy it.</string>
+    <string name="copied">Copied</string>
+
+    <string name="collision_title">Address collision</string>
+    <string name="collision_other_wins">%1$s is used by this device and by %2$s. Right now it reaches %2$s, so you can\'t reach %3$s there.</string>
+    <string name="collision_this_wins">%1$s is used by this device and by %2$s. Right now it reaches %3$s, so you can\'t reach the other one there.</string>
+    <string name="collision_choices">Use Qualified: reach %1$s as %2$s instead. The shared address then goes to the other device.\n\nIgnore: change nothing and stop warning about this device.</string>
+    <string name="collision_device">%1$s (%2$s)</string>
+    <string name="use_qualified">Use Qualified</string>
+    <string name="ignore">Ignore</string>
+    <string name="decided_qualified">You chose to reach this device by its Qualified name because its address collides with another device\'s.</string>
+    <string name="decided_ignore">You chose to ignore this device\'s address collision.</string>
+    <string name="undo_decision">Undo</string>
+
+    <string name="blocked_text">Android is set to block everything that doesn\'t go through meshmux. Your networks still work, but the rest of the internet doesn\'t, and neither do login pages.</string>
+    <string name="blocked_text_off">Android is set to block everything that doesn\'t go through meshmux, and meshmux is off, so nothing can connect.</string>
+    <string name="blocked_fix">Fix this</string>
+    <string name="blocked_title">Let other traffic through</string>
+    <string name="blocked_steps">1. Tap \u201cOpen VPN settings\u201d below.\n2. Tap the gear next to meshmux.\n3. Turn off \u201cBlock connections without VPN\u201d. \u201cAlways-on VPN\u201d can stay on.\n4. Come back here.\n\nOnce you use an exit node, you can turn it back on: everything goes through meshmux then.</string>
+    <string name="blocked_login_steps">The login page can\'t load while Android blocks connections outside the VPN.\n\n</string>
+    <string name="open_vpn_settings">Open VPN settings</string>
+    <string name="login_anyway">Log in anyway</string>
 </resources>
