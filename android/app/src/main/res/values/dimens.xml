@@ -1,0 +1,8 @@
+<resources>
+    <!-- Text in the title, banners, exit node and cards starts 24dp from the edge: margin + padding. -->
+    <dimen name="title_inset">24dp</dimen>
+    <dimen name="banner_margin">12dp</dimen>
+    <dimen name="exit_margin">12dp</dimen>
+    <dimen name="card_margin">12dp</dimen>
+    <dimen name="card_padding">12dp</dimen>
+</resources>

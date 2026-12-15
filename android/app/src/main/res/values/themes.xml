@@ -6,7 +6,10 @@
     <style name="Banner" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:padding">12dp</item>
+        <item name="android:layout_marginHorizontal">@dimen/banner_margin</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:paddingHorizontal">@dimen/card_padding</item>
+        <item name="android:paddingVertical">12dp</item>
         <item name="android:visibility">gone</item>
         <item name="android:textAppearance">?attr/textAppearanceBodyMedium</item>
     </style>

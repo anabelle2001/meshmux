@@ -14,6 +14,8 @@
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="?attr/actionBarSize"
+            app:contentInsetStart="@dimen/title_inset"
+            app:contentInsetEnd="@dimen/title_inset"
             app:title="@string/app_name">
 
             <com.google.android.material.materialswitch.MaterialSwitch
@@ -21,29 +23,34 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="end|center_vertical"
-                android:layout_marginEnd="16dp"
                 android:contentDescription="@string/main_switch" />
         </com.google.android.material.appbar.MaterialToolbar>
 
         <TextView
             android:id="@+id/native_banner"
             style="@style/Banner"
-            android:background="?attr/colorErrorContainer"
+            android:background="@drawable/bg_banner"
+            android:backgroundTint="?attr/colorErrorContainer"
             android:textColor="?attr/colorOnErrorContainer" />
 
         <TextView
             android:id="@+id/error_banner"
             style="@style/Banner"
-            android:background="?attr/colorErrorContainer"
+            android:background="@drawable/bg_banner"
+            android:backgroundTint="?attr/colorErrorContainer"
             android:textColor="?attr/colorOnErrorContainer" />
 
         <LinearLayout
             android:id="@+id/blocked_banner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="?attr/colorErrorContainer"
+            android:background="@drawable/bg_banner"
+            android:backgroundTint="?attr/colorErrorContainer"
+            android:layout_marginHorizontal="@dimen/banner_margin"
+            android:layout_marginBottom="8dp"
             android:orientation="vertical"
-            android:padding="12dp"
+            android:paddingHorizontal="@dimen/card_padding"
+            android:paddingVertical="12dp"
             android:visibility="gone">
 
             <TextView
@@ -64,17 +71,19 @@
         <TextView
             android:id="@+id/conflict_banner"
             style="@style/Banner"
-            android:background="?attr/colorTertiaryContainer"
+            android:background="@drawable/bg_banner"
+            android:backgroundTint="?attr/colorTertiaryContainer"
             android:textColor="?attr/colorOnTertiaryContainer" />
 
         <LinearLayout
             android:id="@+id/exit_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="?attr/selectableItemBackground"
+            android:layout_marginHorizontal="@dimen/exit_margin"
+            android:background="@drawable/bg_exit"
             android:minHeight="56dp"
             android:orientation="vertical"
-            android:paddingHorizontal="24dp"
+            android:paddingHorizontal="@dimen/card_padding"
             android:paddingVertical="8dp">
 
             <TextView
