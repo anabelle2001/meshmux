@@ -14,6 +14,8 @@ use ratatui::{DefaultTerminal, Frame};
 use serde_json::Value;
 
 use crate::app::App;
+use crate::control::Request;
+use crate::show;
 
 pub fn run(mut app: App) -> io::Result<()> {
     let mut terminal = ratatui::init();
@@ -26,6 +28,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     let mut table = TableState::default().with_selected(Some(0));
     loop {
         app.pump();
+        if crate::stopping() {
+            return Ok(());
+        }
         let status = app.status();
         terminal.draw(|f| draw(f, app, &status, &mut table))?;
         if !event::poll(Duration::from_millis(250))? {
@@ -47,6 +52,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             KeyCode::Char('o') => app.set_mode(sel, Mode::On),
             KeyCode::Char('K') => table.select(Some(app.move_profile(sel, -1))),
             KeyCode::Char('J') => table.select(Some(app.move_profile(sel, 1))),
+            KeyCode::Char('u') => app.request(Request::Enable { on: !app.store.config.enabled }),
+            KeyCode::Char('e') => app.request(next_exit_node(&status)),
             KeyCode::Char('l') => {
                 if let Some(url) = status["profiles"][sel]["login_url"].as_str() {
                     let ok = std::process::Command::new("xdg-open").arg(url).spawn().is_ok();
@@ -55,6 +62,19 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             }
             _ => {}
         }
+    }
+}
+
+/// Cycles through the exit nodes of all networks, then none.
+fn next_exit_node(status: &Value) -> Request {
+    let all: Vec<(&str, &str)> = show::list(&status["profiles"])
+        .flat_map(|p| show::list(&p["exit_nodes"]).map(|x| (show::text(&p["id"]), show::text(&x["id"]))))
+        .collect();
+    let current = &status["exit_node"];
+    let at = all.iter().position(|(p, n)| current["profile"] == *p && current["node"] == *n);
+    match all.get(at.map_or(0, |i| i + 1)) {
+        Some((p, n)) => Request::ExitNode { profile: Some(p.to_string()), node: Some(n.to_string()) },
+        None => Request::ExitNode { profile: None, node: None },
     }
 }
 
@@ -96,6 +116,11 @@ fn draw(f: &mut Frame, app: &App, status: &Value, table: &mut TableState) {
     f.render_widget(
         Line::from(vec![
             Span::styled(" meshmux ", Style::new().bold().reversed()),
+            Span::styled(
+                if app.store.config.enabled { "  ON " } else { "  OFF" },
+                Style::new().bold().fg(if app.store.config.enabled { Color::Green } else { Color::Red }),
+            ),
+            Span::raw(format!("  Exit: {}  ·", show::exit_summary(status))),
             Span::raw(format!("  TUN {}  ·  DNS {}  ·  ULA {}/48", app.ifname, dns, app.store.config.ula_prefix)),
         ]),
         header,
@@ -147,13 +172,17 @@ fn draw(f: &mut Frame, app: &App, status: &Value, table: &mut TableState) {
         if let Some(err) = s["error"].as_str() {
             lines.push(Line::from(Span::styled(format!("Error: {err}"), Style::new().red())));
         }
-        if let Some(names) = s["peer_names"].as_array() {
-            if !names.is_empty() {
-                lines.push(Line::from(Span::styled("Peers:", Style::new().bold())));
-                for n in names {
-                    lines.push(Line::from(format!("  {}", n.as_str().unwrap_or(""))));
-                }
+        for d in show::list(&s["devices"]) {
+            let (mark, color) = match d["online"].as_bool() {
+                Some(true) => ("●", Color::Green),
+                Some(false) => ("○", Color::DarkGray),
+                None => ("◌", Color::Gray),
+            };
+            let mut line = vec![Span::styled(format!("{mark} "), Style::new().fg(color)), Span::raw(show::text(&d["dns"]).to_string())];
+            if show::collides(d) {
+                line.push(Span::styled("  ⚠ address collision", Style::new().yellow()));
             }
+            lines.push(Line::from(line));
         }
     }
     for c in status["conflicts"].as_array().into_iter().flatten() {
@@ -192,7 +221,7 @@ fn draw(f: &mut Frame, app: &App, status: &Value, table: &mut TableState) {
     );
 
     f.render_widget(
-        Line::from(" ↑↓ select   x off   q qualified   o on   K/J priority   l open login   Esc quit ").dim(),
+        Line::from(" ↑↓ select   x off   q qualified   o on   K/J priority   u up/down   e exit node   l open login   Esc quit ").dim(),
         help,
     );
 }

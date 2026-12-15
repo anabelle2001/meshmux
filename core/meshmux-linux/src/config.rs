@@ -1,11 +1,13 @@
 //! The profile list on disk (`$XDG_CONFIG_HOME/meshmux/config.json`).
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use meshmux::{Kind, Mode};
-use meshmux_host::ProfileSpec;
+use meshmux::{Kind, Mode, PeerOverride};
+use meshmux_host::{ExitChoice, ProfileSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,6 +21,13 @@ pub struct Profile {
     pub slot: u16,
     #[serde(default)]
     pub backend: Value,
+    /// Per-device decisions, keyed by the network's own name for the device.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, PeerOverride>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,6 +37,11 @@ pub struct Config {
     /// Slots are never reused, so an old address can't point at a new profile.
     pub next_slot: u16,
     pub profiles: Vec<Profile>,
+    /// The main switch. Off disconnects everything but keeps the modes.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub exit_node: Option<ExitChoice>,
 }
 
 pub struct Store {
@@ -41,6 +55,11 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     buf
 }
 
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    f.write_all(text.as_bytes())
+}
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let path = dir.join("config.json");
@@ -52,6 +71,8 @@ impl Store {
                     ula_prefix: format!("fd{:02x}:{:02x}{:02x}:{:02x}{:02x}::", g[0], g[1], g[2], g[3], g[4]),
                     next_slot: 1,
                     profiles: Vec::new(),
+                    enabled: true,
+                    exit_node: None,
                 }
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -66,7 +87,8 @@ impl Store {
         let path = self.dir.join("config.json");
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&self.config).expect("config serializes");
-        fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))
+        // Setup and auth keys are in here.
+        write_private(&tmp, &text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn add(&mut self, name: String, kind: Kind, label: String, backend: Value) -> Result<&Profile, String> {
@@ -82,13 +104,13 @@ impl Store {
         }
         self.config.next_slot = slot.wrapping_add(1);
         let id = random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect();
-        self.config.profiles.push(Profile { id, name, kind, label, mode: Mode::Off, slot, backend });
+        self.config.profiles.push(Profile { id, name, kind, label, mode: Mode::Off, slot, backend, overrides: BTreeMap::new() });
         self.save()?;
         Ok(self.config.profiles.last().unwrap())
     }
 
     pub fn find(&self, label: &str) -> Option<usize> {
-        self.config.profiles.iter().position(|p| p.label == label || p.id == label || p.name == label)
+        self.config.profiles.iter().position(|p| p.label == label || p.id == label || p.name.eq_ignore_ascii_case(label))
     }
 
     pub fn specs(&self) -> Vec<ProfileSpec> {
@@ -99,9 +121,10 @@ impl Store {
                 id: p.id.clone(),
                 kind: p.kind,
                 label: p.label.clone(),
-                mode: p.mode,
+                mode: if self.config.enabled { p.mode } else { Mode::Off },
                 slot: p.slot,
                 backend: p.backend.clone(),
+                overrides: p.overrides.clone(),
             })
             .collect()
     }

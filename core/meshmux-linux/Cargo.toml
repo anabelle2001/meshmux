@@ -1,6 +1,6 @@
 [package]
 name = "meshmux-linux"
-description = "Proof-of-concept Linux front end for meshmux: a TUI (or headless daemon) over a real TUN device"
+description = "Linux front end for meshmux: a daemon, CLI and TUI over a real TUN device"
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true

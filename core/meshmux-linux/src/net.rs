@@ -80,15 +80,68 @@ pub fn apply(ifname: &str, cfg: &VpnConfig, prev: Option<&VpnConfig>) -> Vec<Str
         check(ip(&args));
     }
 
-    let old_routes: HashSet<String> = prev.map(|p| p.routes.iter().map(|r| r.to_string()).collect()).unwrap_or_default();
-    let new_routes: HashSet<String> = cfg.routes.iter().map(|r| r.to_string()).collect();
+    // Default routes (an exit node) go in their own table, see below.
+    let specific = |c: &VpnConfig| c.routes.iter().filter(|r| r.prefix_len() > 0).map(|r| r.to_string()).collect::<HashSet<_>>();
+    let old_routes = prev.map(specific).unwrap_or_default();
+    let new_routes = specific(cfg);
     for r in old_routes.difference(&new_routes) {
         check(ip(&["route", "del", r, "dev", ifname]));
     }
     for r in &new_routes {
         check(ip(&["route", "replace", r, "dev", ifname]));
     }
+
+    let exit = |c: &VpnConfig| c.routes.iter().any(|r| r.prefix_len() == 0);
+    match (prev.is_some_and(exit), exit(cfg)) {
+        (false, true) => exit_on(ifname).into_iter().for_each(|e| check(Err(e))),
+        (true, false) => exit_off(),
+        _ => {}
+    }
     errors
+}
+
+/// Routing table and rule priorities for the exit node. The priorities come
+/// before the main table's (32766).
+const EXIT_TABLE: &str = "5252";
+const PREF_OWN: &str = "5250";
+const PREF_SPECIFIC: &str = "5251";
+const PREF_EXIT: &str = "5252";
+
+/// Sends everything without a more specific route into the tunnel, except
+/// this process's own traffic: that is what carries the tunnel. The clients
+/// open sockets in many places (including Go's DNS resolver), so they are
+/// recognised by user id rather than by marking each socket. Run meshmux as
+/// its own user to exempt nothing else.
+fn exit_on(ifname: &str) -> Vec<String> {
+    exit_off(); // rules left over from a crash
+    // SAFETY: always succeeds.
+    let uid = unsafe { libc::getuid() };
+    let own = format!("{uid}-{uid}");
+    let mut errors = Vec::new();
+    for family in ["-4", "-6"] {
+        // The catch-all rule is last, so a failure before it changes nothing.
+        let steps = [
+            vec![family, "route", "replace", "default", "dev", ifname, "table", EXIT_TABLE],
+            vec![family, "rule", "add", "pref", PREF_OWN, "uidrange", &own, "lookup", "main"],
+            // The LAN and the overlays keep their routes; only "default" is skipped.
+            vec![family, "rule", "add", "pref", PREF_SPECIFIC, "lookup", "main", "suppress_prefixlength", "0"],
+            vec![family, "rule", "add", "pref", PREF_EXIT, "lookup", EXIT_TABLE],
+        ];
+        if let Err(e) = steps.iter().try_for_each(|args| ip(args)) {
+            errors.push(format!("exit node: {e}"));
+        }
+    }
+    errors
+}
+
+/// Undoes [`exit_on`]. Harmless if nothing is set up.
+pub fn exit_off() {
+    for family in ["-4", "-6"] {
+        for pref in [PREF_EXIT, PREF_SPECIFIC, PREF_OWN] {
+            while ip(&[family, "rule", "del", "pref", pref]).is_ok() {}
+        }
+        let _ = ip(&[family, "route", "flush", "table", EXIT_TABLE]);
+    }
 }
 
 /// Points systemd-resolved at the core for our domains only (split DNS).
