@@ -41,7 +41,7 @@ let
     src = goSource;
     modRoot = "tests/netbird-server";
     proxyVendor = true;
-    vendorHash = "sha256-D1TCd0SmsisiVeWDF2Omtcwpcgbecxu8hjCJgV/m/mo=";
+    vendorHash = "sha256-DMYv68hNNz9fNgjKSPt8il1kc/AmxJZvTLELz/nv2A0=";
     buildPhase = "go test -c -o netbird-test-server .";
     installPhase = ''
       install -Dm755 netbird-test-server -t $out/bin
