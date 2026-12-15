@@ -144,6 +144,10 @@ Tailscale split-DNS routes to that network.
 * Tailscale starts and produces a login URL; its packet path is covered by a
   Go test against Tailscale's in-process test control server, but no real
   tailnet has been tried on the device yet.
+* Two NetBird profiles connected at once, signed in as two different users:
+  both Qualified, both On, and one of each. The same peer answers `ping` and
+  TCP through each profile; with both On, pings work from either profile's
+  source address. Both reconnect after an app restart.
 
 Linux front end, rootless namespace (`scripts/netns.sh`):
 
@@ -163,10 +167,10 @@ unrelated organisations is still to do.
 
 ## Open work
 
-* Two profiles at once on Android (done on Linux; the emulator tooling was
-  down when this was written).
-
-* Interactive login for both networks end to end on a device.
+* Interactive Tailscale login end to end on a device.
+* Separate browser sessions per login (`ui/Browser.java`) need a browser with
+  ephemeral Custom Tabs. The emulator's Chrome 133 lacks them, so only the
+  fallback (shared session plus a warning) has been run.
 * Subnet routes / exit nodes per profile.
 * Per-profile DNS forwarding (NetBird nameserver groups, Tailscale split DNS).
 * ICMP error translation (for path-MTU discovery and traceroute).

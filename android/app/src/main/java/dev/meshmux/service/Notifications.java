@@ -6,12 +6,12 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
 import dev.meshmux.R;
+import dev.meshmux.ui.Browser;
 import dev.meshmux.ui.MainActivity;
 
 public final class Notifications {
@@ -52,7 +52,7 @@ public final class Notifications {
     /** Needs POST_NOTIFICATIONS on API 33+; silently does nothing without it. */
     @SuppressWarnings("MissingPermission")
     static void showLogin(Context c, String profileId, String profileName, String url) {
-        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent view = Browser.loginIntent(c, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(c, loginId(profileId), view,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification n = new NotificationCompat.Builder(c, CHANNEL_LOGIN)

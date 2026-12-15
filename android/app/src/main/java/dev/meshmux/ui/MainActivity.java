@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.view.View;
 import android.widget.TextView;
 
+import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -18,11 +19,14 @@ import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.SimpleItemAnimator;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import dev.meshmux.R;
 import dev.meshmux.Repository;
@@ -67,6 +71,7 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         MaterialToolbar toolbar = findViewById(R.id.toolbar);
@@ -82,6 +87,8 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
         list.setLayoutManager(new LinearLayoutManager(this));
         adapter = new ProfileAdapter(this);
         list.setAdapter(adapter);
+        // Status refreshes every POLL_MS; without this every card fades each time.
+        ((SimpleItemAnimator) list.getItemAnimator()).setSupportsChangeAnimations(false);
         new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0) {
             @Override
             public boolean onMove(RecyclerView rv, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
@@ -167,19 +174,13 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
             conflictBanner.setVisibility(View.GONE);
             return;
         }
-        StringBuilder sb = new StringBuilder();
+        // A pair usually clashes in several ways at once; the fix is the same, so say it once.
+        Set<String> lines = new LinkedHashSet<>();
         for (CoreStatus.Conflict c : s.conflicts) {
-            if (sb.length() > 0) sb.append("\n\n");
-            sb.append(getString(R.string.conflict_text, nameOf(c.winner), nameOf(c.loser),
-                    describeReason(c), nameOf(c.loser)));
+            lines.add(getString(R.string.conflict_text, nameOf(c.winner), nameOf(c.loser)));
         }
-        conflictBanner.setText(sb);
+        conflictBanner.setText(String.join("\n\n", lines));
         conflictBanner.setVisibility(View.VISIBLE);
-    }
-
-    private String describeReason(CoreStatus.Conflict c) {
-        String kind = c.reasonKind == null ? "?" : c.reasonKind.replace('_', ' ');
-        return c.reasonDetail.isEmpty() ? kind : kind + " (" + c.reasonDetail + ")";
     }
 
     private String nameOf(String id) {
@@ -208,6 +209,6 @@ public final class MainActivity extends AppCompatActivity implements ProfileAdap
 
     @Override
     public void onLogin(Profile p, String url) {
-        Browser.open(this, url);
+        Browser.openLogin(this, url);
     }
 }

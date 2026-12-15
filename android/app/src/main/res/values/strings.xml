@@ -9,7 +9,7 @@
     <string name="native_missing">The networking core is missing from this build, so nothing can connect.\n(%1$s)</string>
     <string name="vpn_revoked">The VPN was turned off by the system or another VPN app.</string>
     <string name="vpn_consent_declined">VPN permission was not granted. Change a profile\'s mode to ask again.</string>
-    <string name="conflict_text">%1$s and %2$s both want the same %3$s. %1$s wins because it is higher in the list. Switch %4$s to Qualified mode to reach both.</string>
+    <string name="conflict_text">%1$s and %2$s use some of the same addresses. Those go to %1$s, which is higher in the list. Set %2$s to Qualified to reach both.</string>
     <string name="empty_profiles">No profiles yet. Add a NetBird or Tailscale account.</string>
     <string name="add_profile">Add profile</string>
 
@@ -50,4 +50,7 @@
     <string name="error_label_taken">Another profile of this kind already uses this label</string>
     <string name="error_label_required">Required</string>
     <string name="error_name_required">Required</string>
+    <string name="login_shared_session">Check the account: this browser may reuse one you\'re already signed in to.</string>
+    <string name="peers_show">%1$s ▾</string>
+    <string name="peers_hide">%1$s ▴</string>
 </resources>
