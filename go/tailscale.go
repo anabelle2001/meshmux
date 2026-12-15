@@ -76,7 +76,13 @@ func (b *tsBackend) newServer(withTUN bool) *tsnet.Server {
 		AuthKey:    i.cfg.AuthKey,
 		ControlURL: i.cfg.ControlURL,
 		Ephemeral:  false,
-		UserLogf:   i.logf,
+		UserLogf: func(format string, args ...any) {
+			// Repeated every few seconds while waiting for a login; the host
+			// shows the login page itself.
+			if msg := fmt.Sprintf(format, args...); !strings.HasPrefix(msg, "To start this tsnet server") {
+				i.logf("%s", msg)
+			}
+		},
 	}
 	if debug {
 		srv.Logf = i.logf
@@ -222,6 +228,10 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 		}
 		if st.CurrentTailnet != nil {
 			n.Domain = strp(fqdn(st.CurrentTailnet.MagicDNSSuffix))
+		}
+		n.Account = &account{SSO: b.inst.cfg.AuthKey == ""}
+		if st.Self != nil {
+			n.Account.Name = st.User[st.Self.UserID].LoginName
 		}
 		for _, ps := range st.Peer {
 			p := peer{Name: fqdn(ps.DNSName)}

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::engine::{Action, Engine};
 use crate::packet::{self, PROTO_TCP};
+use crate::ping::Pings;
 
 /// One overlay network client.
 pub trait Backend: Send + Sync {
@@ -80,6 +81,7 @@ pub struct Stats {
 
 pub struct Runtime {
     pub stats: Stats,
+    pub pings: Pings,
     forwarder: RwLock<Option<Arc<DnsForwarder>>>,
     pending: Mutex<HashMap<u64, Pending>>,
     next_query: AtomicU64,
@@ -93,6 +95,7 @@ impl Runtime {
     pub fn new(engine: Engine) -> Arc<Self> {
         Arc::new(Self {
             stats: Stats::default(),
+            pings: Pings::default(),
             forwarder: RwLock::default(),
             pending: Mutex::default(),
             next_query: AtomicU64::new(1),
@@ -184,9 +187,27 @@ impl Runtime {
 
     /// Called by a backend for every packet that arrives from its network.
     pub fn deliver_from_network(self: &Arc<Self>, profile: &str, packet: &[u8]) {
+        if self.pings.take_reply(profile, packet) {
+            return;
+        }
         let action = self.engine().handle_network_packet(profile, packet);
         if let Some(action) = action {
             self.dispatch(action);
+        }
+    }
+
+    /// Pings a profile's peers (not those known to be offline). The results
+    /// turn up in [`Runtime::pings`].
+    pub fn measure_latency(&self, profile: &str) {
+        let Some(backend) = self.backends.read().unwrap().get(profile).cloned() else { return };
+        let requests = {
+            let e = self.engine();
+            let Some(net) = e.network(profile) else { return };
+            let Some(me) = net.self_v4 else { return };
+            self.pings.requests(profile, me, net.peers.iter().filter(|p| p.online != Some(false)).filter_map(|p| p.v4))
+        };
+        for r in requests {
+            backend.send(&r);
         }
     }
 

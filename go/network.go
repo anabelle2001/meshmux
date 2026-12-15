@@ -14,6 +14,13 @@ type network struct {
 	Prefixes  []string   `json:"prefixes"`
 	Peers     []peer     `json:"peers"`
 	ExitNodes []exitNode `json:"exit_nodes"`
+	Account   *account   `json:"account"`
+}
+
+// account is whose device this is.
+type account struct {
+	Name string `json:"name,omitempty"` // usually an email address
+	SSO  bool   `json:"sso"`            // signed in through a browser, not with a key
 }
 
 type peer struct {

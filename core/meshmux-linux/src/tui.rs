@@ -2,7 +2,7 @@
 //! details for the selected profile, conflicts and recent events.
 
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use meshmux::Mode;
@@ -17,6 +17,8 @@ use crate::app::App;
 use crate::control::Request;
 use crate::show;
 
+const PING_EVERY: Duration = Duration::from_secs(5);
+
 pub fn run(mut app: App) -> io::Result<()> {
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -26,8 +28,13 @@ pub fn run(mut app: App) -> io::Result<()> {
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     let mut table = TableState::default().with_selected(Some(0));
+    let mut pinged = Instant::now() - PING_EVERY;
     loop {
         app.pump();
+        if pinged.elapsed() >= PING_EVERY {
+            pinged = Instant::now();
+            app.ping();
+        }
         if crate::stopping() {
             return Ok(());
         }
@@ -180,7 +187,7 @@ fn draw(f: &mut Frame, app: &App, status: &Value, table: &mut TableState) {
                 Some(false) => ("○", Color::DarkGray),
                 None => ("◌", Color::Gray),
             };
-            let mut line = vec![Span::styled(format!("{mark} "), Style::new().fg(color)), Span::raw(show::text(&d["dns"]).to_string())];
+            let mut line = vec![Span::styled(format!("{mark} "), Style::new().fg(color)), Span::raw(format!("{:>7}  {}", show::latency(d), show::text(&d["dns"])))];
             if show::collides(d) {
                 line.push(Span::styled("  ⚠ address collision", Style::new().yellow()));
             }

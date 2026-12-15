@@ -28,6 +28,8 @@ pub enum Request {
     Mode { profile: String, mode: Mode },
     Add { name: String, kind: Kind, label: String, backend: Value },
     Remove { profile: String },
+    /// Measures round trips to all devices; they show up in the status.
+    Ping,
     /// Gets a fresh login page; it shows up in the status.
     Login { profile: String },
     Logout { profile: String },
@@ -41,7 +43,7 @@ pub enum Request {
 /// running tunnel's, if there is one. Returns a message for the user.
 pub fn apply(store: &mut Store, status: Option<&Value>, req: &Request) -> Result<String, String> {
     let message = match req {
-        Request::Status | Request::Login { .. } | Request::Logout { .. } => return Err("meshmux isn't running".into()),
+        Request::Status | Request::Ping | Request::Login { .. } | Request::Logout { .. } => return Err("meshmux isn't running".into()),
         Request::Enable { on } => {
             store.config.enabled = *on;
             if *on { "meshmux is on" } else { "meshmux is off" }.to_string()

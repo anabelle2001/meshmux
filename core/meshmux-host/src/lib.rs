@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use meshmux::runtime::{Backend, Runtime};
-use meshmux::{AddressPlan, Collision, Conflict, Engine, ExitNode, Kind, Mode, Peer, PeerOverride, ProfileConfig, VpnConfig};
+use meshmux::{Account, AddressPlan, Collision, Conflict, Engine, ExitNode, Kind, Mode, Peer, PeerOverride, ProfileConfig, VpnConfig};
 use meshmux_go::{EventSink, GoBackend};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -71,6 +72,9 @@ struct Device {
     qualified: bool,
     #[serde(rename = "override")]
     decision: Option<PeerOverride>,
+    /// Round trip in milliseconds, if measured lately (see
+    /// [`Controller::measure_latency`]).
+    latency_ms: Option<f64>,
     collisions: Vec<Collision>,
 }
 
@@ -86,6 +90,7 @@ struct ProfileStatus {
     peers: usize,
     devices: Vec<Device>,
     exit_nodes: Vec<ExitNode>,
+    account: Option<Account>,
     /// DNS zone of the network's own names, e.g. `netbird.cloud`.
     domain: Option<String>,
 }
@@ -421,7 +426,9 @@ impl Controller {
                 st.peers = e.network(&p.id).map_or(0, |n| n.peers.len());
                 st.domain = e.network(&p.id).and_then(|n| n.domain.clone());
                 if let Some(n) = e.network(&p.id).filter(|_| p.mode != Mode::Off) {
-                    st.devices = n.peers.iter().map(|peer| device(&e, p, n.short_name(peer), peer)).collect();
+                    let latency = |peer: &Peer| peer.v4.and_then(|v4| self.runtime.pings.latency(&p.id, v4));
+                    st.devices = n.peers.iter().map(|peer| device(&e, p, n.short_name(peer), peer, latency(peer))).collect();
+                    st.account = n.account.clone();
                     st.exit_nodes = n.exit_nodes.clone();
                 }
                 st
@@ -440,6 +447,12 @@ impl Controller {
             })
         });
         json!({ "profiles": profiles, "conflicts": e.conflicts(), "exit_node": exit })
+    }
+
+    /// Measures round trips to a profile's devices. They show up in the
+    /// status; call every few seconds while someone is looking.
+    pub fn measure_latency(&self, id: &str) {
+        self.runtime.measure_latency(id);
     }
 
     /// Counters for a "why doesn't it work" screen.
@@ -468,7 +481,7 @@ impl Controller {
     }
 }
 
-fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer) -> Device {
+fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer, latency: Option<Duration>) -> Device {
     let qualified = e.peer_is_qualified(&p.id, peer);
     let qualified_name = format!("{short}.{}.{}", p.label, p.kind.qualified_suffix());
     let own_name = peer.name.trim_end_matches('.').to_owned();
@@ -484,6 +497,7 @@ fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer) -> Device {
         qualified_name,
         qualified_v6: e.qualified_address(&p.id, peer),
         qualified,
+        latency_ms: latency.map(|d| (d.as_secs_f64() * 10_000.0).round() / 10.0),
         decision: p.overrides.get(&peer.name).copied(),
         collisions: e.collisions(&p.id, peer),
     }

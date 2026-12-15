@@ -112,6 +112,17 @@ impl Peer {
     }
 }
 
+/// Whose device this is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Account {
+    /// Usually an email address, if known.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub name: Option<String>,
+    /// Signed in through a browser rather than with a key.
+    pub sso: bool,
+}
+
 /// What a connected backend reports about its network.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -126,6 +137,7 @@ pub struct NetworkState {
     pub prefixes: Vec<Prefix>,
     pub peers: Vec<Peer>,
     pub exit_nodes: Vec<ExitNode>,
+    pub account: Option<Account>,
 }
 
 impl NetworkState {

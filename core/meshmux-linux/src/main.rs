@@ -229,7 +229,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             login(&status, &profile)?;
         }
-        Cmd::Devices { profile } => show::devices(&status()?, profile.as_deref())?,
+        Cmd::Devices { profile } => {
+            control::call(&socket, &Request::Ping)?;
+            std::thread::sleep(Duration::from_millis(700)); // for the answers
+            show::devices(&status()?, profile.as_deref())?
+        }
         Cmd::Device { profile, device, use_qualified, ignore, reset } => {
             let choice = match (use_qualified, ignore, reset) {
                 (true, ..) => Some(Some(PeerOverride::Qualified)),

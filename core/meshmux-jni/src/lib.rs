@@ -192,6 +192,13 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_setUpstreamDns(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_measureLatency(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
+    let Some(id) = read_string(&mut env, &id) else { return };
+    // SAFETY: as above.
+    unsafe { instance(handle) }.controller.measure_latency(&id);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_login(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
     let Some(id) = read_string(&mut env, &id) else { return };
     // SAFETY: as above.

@@ -22,6 +22,7 @@ import (
 	nbandroid "github.com/netbirdio/netbird/client/android"
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
+	"github.com/netbirdio/netbird/client/mobile"
 	"github.com/netbirdio/netbird/client/system"
 	mgm "github.com/netbirdio/netbird/shared/management/client"
 )
@@ -324,6 +325,7 @@ func (o *nbLoginPage) OnLoginSuccess() {}
 
 func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 	tick := time.NewTicker(2 * time.Second)
+	email := mobile.ReadProfileEmail(b.cfgPath()) // stored by the SSO login
 	// Since when each peer has been in "Connecting". NetBird's own timestamp
 	// restarts with every attempt.
 	connecting := map[string]time.Time{}
@@ -351,6 +353,7 @@ func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 			self := st.LocalPeerState
 			n := nbNetwork(self.IP, self.IPv6, self.FQDN, peers)
 			n.ExitNodes = b.syncExitNode(client, names)
+			n.Account = &account{Name: email, SSO: email != "" || b.inst.cfg.SetupKey == ""}
 			b.inst.network(n)
 		}
 		select {

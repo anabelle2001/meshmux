@@ -175,6 +175,10 @@ impl App {
         if let Request::Status = req {
             return Ok(self.status());
         }
+        if let Request::Ping = req {
+            self.ping();
+            return Ok(json!("ok"));
+        }
         if let Request::Login { profile } = req {
             let id = self.store.config.profiles[control::index(&self.store, profile)?].id.clone();
             return self.controller.login(&id).map(|_| json!("getting a login page"));
@@ -198,6 +202,12 @@ impl App {
     pub fn request(&mut self, req: Request) {
         if let Err(e) = self.handle(&req) {
             self.note(e);
+        }
+    }
+
+    pub fn ping(&self) {
+        for p in &self.store.config.profiles {
+            self.controller.measure_latency(&p.id);
         }
     }
 

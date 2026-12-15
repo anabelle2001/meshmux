@@ -138,6 +138,26 @@ pub fn fix_ipv4_header_checksum(header: &mut [u8]) {
     header[10..12].copy_from_slice(&c.to_be_bytes());
 }
 
+/// Builds an IPv4 ICMP echo request.
+pub fn build_ping4(src: Ipv4Addr, dst: Ipv4Addr, id: u16, seq: u16, payload: &[u8]) -> Vec<u8> {
+    let mut p = vec![0u8; IPV4_HEADER + 8 + payload.len()];
+    let len = p.len() as u16;
+    p[0] = 0x45;
+    p[2..4].copy_from_slice(&len.to_be_bytes());
+    p[8] = 64;
+    p[9] = PROTO_ICMP;
+    p[12..16].copy_from_slice(&src.octets());
+    p[16..20].copy_from_slice(&dst.octets());
+    let l4 = &mut p[IPV4_HEADER..];
+    l4[0] = 8;
+    l4[4..6].copy_from_slice(&id.to_be_bytes());
+    l4[6..8].copy_from_slice(&seq.to_be_bytes());
+    l4[8..].copy_from_slice(payload);
+    fix_l4_checksum(IpAddr::V4(src), IpAddr::V4(dst), PROTO_ICMP, l4);
+    fix_ipv4_header_checksum(&mut p[..IPV4_HEADER]);
+    p
+}
+
 /// Builds a complete IPv6/UDP packet.
 pub fn build_udp6(src: Ipv6Addr, sport: u16, dst: Ipv6Addr, dport: u16, payload: &[u8]) -> Vec<u8> {
     let udp_len = 8 + payload.len();

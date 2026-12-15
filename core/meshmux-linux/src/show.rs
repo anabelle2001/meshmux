@@ -18,6 +18,15 @@ fn online(d: &Value) -> &'static str {
     }
 }
 
+/// Round trip to a device, or nothing if it didn't answer lately.
+pub fn latency(d: &Value) -> String {
+    match d["latency_ms"].as_f64() {
+        Some(ms) if ms < 1.0 => "< 1 ms".into(),
+        Some(ms) => format!("{ms:.0} ms"),
+        None => String::new(),
+    }
+}
+
 /// Whether a device has an address collision the user hasn't dealt with.
 pub fn collides(d: &Value) -> bool {
     d["override"].is_null() && list(&d["collisions"]).next().is_some()
@@ -104,7 +113,7 @@ pub fn devices(status: &Value, profile: Option<&str>) -> Result<(), String> {
         for d in list(&p["devices"]) {
             let addr = d["v4"].as_str().or(d["v6"].as_str()).unwrap_or("");
             let warn = if collides(d) { "  ! address collision" } else { "" };
-            println!("  {:<8} {:<44} {addr}{warn}", online(d), text(&d["dns"]));
+            println!("  {:<8} {:>7}  {:<44} {addr}{warn}", online(d), latency(d), text(&d["dns"]));
         }
     }
     Ok(())
