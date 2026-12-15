@@ -29,6 +29,8 @@ type peer struct {
 	V6   *string `json:"v6"`
 	// Online is nil when the network doesn't say.
 	Online *bool `json:"online"`
+	// Relayed is nil unless connected.
+	Relayed *bool `json:"relayed"`
 }
 
 type exitNode struct {

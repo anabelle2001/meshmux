@@ -206,6 +206,9 @@ lazy connections off. The price is keep-alive traffic to every online peer.
 
 * Main switch; online state; collision popup; "Use Qualified" for one device
   while both profiles are On, with both devices answering afterwards.
+* Direct NetBird connections (hole punching) on Android 16: about 35 ms to a
+  remote device instead of 80-97 ms through the relay. Going from Wi-Fi to
+  mobile data interrupts them for about 15 s; they come back direct.
 * A NetBird exit node (test server, through a relay) carrying a browser's
   traffic, also with "Block connections without VPN" on.
 * "Block connections without VPN" without an exit node: the browser is blocked,
@@ -244,17 +247,13 @@ unrelated organisations is still to do.
 * Subnet routes from a Qualified profile. (On profiles get them already.)
 * DNS through the exit node.
 * An exit node on Tailscale's or NetBird's real service; only test servers so far.
-* A run on GrapheneOS itself, and on Android 17, where apps need a permission
-  for local addresses (`ACCESS_LOCAL_NETWORK`; DNS is exempt). Without it, expect
-  relayed instead of direct connections to devices on the same LAN.
+* A run on GrapheneOS itself, and on Android 17, where the app
+  asks for `ACCESS_LOCAL_NETWORK` so it can reach devices on the same LAN directly.
 * Per-profile DNS forwarding (NetBird nameserver groups, Tailscale split DNS).
 * ICMP error translation (for path-MTU discovery and traceroute).
 * A panic in any Go client kills the whole app. Recover where possible, or
   move backends into a separate process.
 * Tailscale uploads its logs to log.tailscale.com like every Tailscale
   client; decide whether to set `TS_NO_LOGS_NO_SUPPORT`.
-* Direct (peer-to-peer) connections on Android: interface listing uses
-  `anet` for Tailscale (see `go/ifaces_android.go`); check whether NetBird
-  gets real ICE candidates or falls back to relays.
 * Performance: the packet path allocates per packet and hops through cgo
   twice; batch it once things work.

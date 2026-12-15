@@ -89,8 +89,8 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
                 }
             });
 
-    private final ActivityResultLauncher<String> notificationPermission = registerForActivityResult(
-            new ActivityResultContracts.RequestPermission(), granted -> { });
+    private final ActivityResultLauncher<String[]> permissions = registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(), granted -> { });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -189,10 +189,12 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
             errorBanner.setVisibility(e == null ? View.GONE : View.VISIBLE);
         });
 
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this,
-                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
-        }
+        List<String> missing = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33) missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        // Without it, devices on the same Wi-Fi are only reached through a relay.
+        if (Build.VERSION.SDK_INT >= 37) missing.add(Manifest.permission.ACCESS_LOCAL_NETWORK);
+        missing.removeIf(x -> ContextCompat.checkSelfPermission(this, x) == PackageManager.PERMISSION_GRANTED);
+        if (savedInstanceState == null && !missing.isEmpty()) permissions.launch(missing.toArray(new String[0]));
     }
 
     @Override

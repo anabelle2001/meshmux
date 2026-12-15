@@ -565,7 +565,7 @@ mod tests {
     }
 
     fn peer(name: &str, v4: &str) -> Peer {
-        Peer { name: name.into(), v4: Some(v4.parse().unwrap()), v6: None, online: None }
+        Peer { name: name.into(), v4: Some(v4.parse().unwrap()), v6: None, online: None, relayed: None }
     }
 
     /// Two NetBird Cloud accounts with clashing addresses, plus a tailnet.

@@ -52,6 +52,10 @@ final class DeviceMenu {
         this.<TextView>find(sheet, R.id.title).setText(d.name);
         String subtitle = activity.getString(R.string.device_subtitle, activity.getString(onlineText(d)), p.displayName());
         if (d.latencyMs != null) subtitle = activity.getString(R.string.device_subtitle, subtitle, latency(activity, d));
+        if (d.relayed != null) {
+            subtitle = activity.getString(R.string.device_subtitle, subtitle,
+                    activity.getString(d.relayed ? R.string.relayed : R.string.direct));
+        }
         this.<TextView>find(sheet, R.id.subtitle).setText(subtitle);
         this.<ImageView>find(sheet, R.id.online).setImageResource(onlineIcon(d));
 

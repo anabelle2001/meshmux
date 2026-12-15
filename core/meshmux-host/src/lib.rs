@@ -58,6 +58,7 @@ struct Device {
     name: String,
     /// `null` when the network can't tell.
     online: Option<bool>,
+    relayed: Option<bool>,
     /// Name and addresses that work from here, given the profile's mode.
     dns: String,
     v4: Option<Ipv4Addr>,
@@ -489,6 +490,7 @@ fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer, latency: Opti
         id: peer.name.clone(),
         name: short.to_owned(),
         online: peer.online,
+        relayed: peer.relayed,
         dns: if qualified { qualified_name.clone() } else { own_name },
         v4: peer.v4.filter(|_| !qualified),
         v6: if qualified { e.qualified_address(&p.id, peer) } else { peer.v6 },

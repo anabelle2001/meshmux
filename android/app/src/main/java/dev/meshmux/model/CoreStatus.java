@@ -93,6 +93,8 @@ public final class CoreStatus {
         public final String name;
         /** Null when the network can't tell. */
         public final Boolean online;
+        /** Its traffic takes a detour through a relay server. Null when there's no connection. */
+        public final Boolean relayed;
         /** What works from this phone, in the profile's current mode. Null if nothing does. */
         public final String dns, v4, v6;
         /** Its addresses inside its own network. */
@@ -110,6 +112,7 @@ public final class CoreStatus {
             id = o.getString("id");
             name = o.optString("name", id);
             online = o.has("online") && !o.isNull("online") ? o.getBoolean("online") : null;
+            relayed = o.has("relayed") && !o.isNull("relayed") ? o.getBoolean("relayed") : null;
             dns = optStr(o, "dns");
             v4 = optStr(o, "v4");
             v6 = optStr(o, "v6");

@@ -53,8 +53,8 @@ func TestNetBirdNetwork(t *testing.T) {
 	got, _ := json.Marshal(n)
 	want := `{"self_v4":"100.92.1.2","self_v6":"fd00:1234:5678::2","domain":"netbird.cloud",` +
 		`"prefixes":["10.1.0.0/16","100.92.0.0/16","fd00:1234:5678::/64"],` +
-		`"peers":[{"name":"laptop.netbird.cloud","v4":"100.92.7.7","v6":null,"online":false},` +
-		`{"name":"nas.netbird.cloud","v4":"100.92.3.3","v6":"fd00:1234:5678::3","online":null}],"exit_nodes":[],"account":null}`
+		`"peers":[{"name":"laptop.netbird.cloud","v4":"100.92.7.7","v6":null,"online":false,"relayed":null},` +
+		`{"name":"nas.netbird.cloud","v4":"100.92.3.3","v6":"fd00:1234:5678::3","online":null,"relayed":null}],"exit_nodes":[],"account":null}`
 	if string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

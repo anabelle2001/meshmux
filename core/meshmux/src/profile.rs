@@ -101,6 +101,10 @@ pub struct Peer {
     /// connection is idle.
     #[cfg_attr(feature = "serde", serde(default))]
     pub online: Option<bool>,
+    /// Whether traffic takes a detour through a relay server. `None` when
+    /// there is no connection to the device.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub relayed: Option<bool>,
 }
 
 impl Peer {
@@ -169,9 +173,9 @@ mod tests {
     #[test]
     fn short_name_strips_zone() {
         let net = NetworkState { domain: Some("tail1234.ts.net".into()), ..Default::default() };
-        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None, online: None };
+        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None, online: None, relayed: None };
         assert_eq!(net.short_name(&peer), "laptop");
-        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None, online: None };
+        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None, online: None, relayed: None };
         assert_eq!(net.short_name(&other), "nas");
     }
 

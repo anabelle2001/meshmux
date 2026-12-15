@@ -1,0 +1,100 @@
+From: meshmux <meshmux@localhost>
+Subject: [PATCH] stdnet: list interfaces on Android in netstack mode
+
+In netstack mode the interface list for ICE comes from net.Interfaces. On
+Android 11+ that fails with "netlinkrib: permission denied", so no ICE agent
+can be created and every connection goes through a relay. Use anet, which is
+already a dependency through pion.
+
+(NetBird's own app, JetBird and others hand the list over from Java through
+ExternalIFaceDiscover, which netstack mode doesn't use.)
+---
+diff --git a/client/internal/stdnet/discover_pion.go b/client/internal/stdnet/discover_pion.go
+index 83b4a1d14..c350062f7 100644
+--- a/client/internal/stdnet/discover_pion.go
++++ b/client/internal/stdnet/discover_pion.go
+@@ -1,10 +1,6 @@
+ package stdnet
+ 
+-import (
+-	"net"
+-
+-	"github.com/pion/transport/v3"
+-)
++import "github.com/pion/transport/v3"
+ 
+ type pionDiscover struct {
+ }
+@@ -12,7 +8,7 @@ type pionDiscover struct {
+ func (d pionDiscover) iFaces() ([]*transport.Interface, error) {
+ 	ifs := []*transport.Interface{}
+ 
+-	oifs, err := net.Interfaces()
++	oifs, err := netInterfaces()
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -20,7 +16,7 @@ func (d pionDiscover) iFaces() ([]*transport.Interface, error) {
+ 	for _, oif := range oifs {
+ 		ifc := transport.NewInterface(oif)
+ 
+-		addrs, err := oif.Addrs()
++		addrs, err := netInterfaceAddrs(&oif)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+diff --git a/client/internal/stdnet/discover_pion_android.go b/client/internal/stdnet/discover_pion_android.go
+new file mode 100644
+index 000000000..c2d1d4196
+--- /dev/null
++++ b/client/internal/stdnet/discover_pion_android.go
+@@ -0,0 +1,30 @@
++package stdnet
++
++import (
++	"net"
++	"slices"
++	"strings"
++
++	"github.com/wlynxg/anet"
++)
++
++// netInterfaces lists the interfaces a peer could be reached over. Android 11+
++// denies apps the netlink bind net.Interfaces needs, which without this breaks
++// ICE in netstack mode, where no ExternalIFaceDiscover is used; anet gets the
++// same list in ways apps are still allowed.
++//
++// VPN interfaces are left out: every re-established VpnService tunnel may get
++// another number, so the "tun0" in the default blacklist isn't enough.
++func netInterfaces() ([]net.Interface, error) {
++	ifs, err := anet.Interfaces()
++	if err != nil {
++		return nil, err
++	}
++	return slices.DeleteFunc(ifs, func(i net.Interface) bool {
++		return strings.HasPrefix(i.Name, "tun")
++	}), nil
++}
++
++func netInterfaceAddrs(ifi *net.Interface) ([]net.Addr, error) {
++	return anet.InterfaceAddrsByInterface(ifi)
++}
+diff --git a/client/internal/stdnet/discover_pion_default.go b/client/internal/stdnet/discover_pion_default.go
+new file mode 100644
+index 000000000..6ff0cc8b3
+--- /dev/null
++++ b/client/internal/stdnet/discover_pion_default.go
+@@ -0,0 +1,13 @@
++//go:build !android
++
++package stdnet
++
++import "net"
++
++func netInterfaces() ([]net.Interface, error) {
++	return net.Interfaces()
++}
++
++func netInterfaceAddrs(ifi *net.Interface) ([]net.Addr, error) {
++	return ifi.Addrs()
++}

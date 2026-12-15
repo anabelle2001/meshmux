@@ -240,6 +240,10 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 			}
 			online := ps.Online
 			p.Online = &online
+			if direct := ps.CurAddr != ""; ps.Online && (direct || ps.Relay != "" && ps.Active) {
+				relayed := !direct
+				p.Relayed = &relayed
+			}
 			if ps.ExitNodeOption {
 				name, _, _ := strings.Cut(p.Name, ".")
 				n.ExitNodes = append(n.ExitNodes, exitNode{ID: string(ps.ID), Name: name, Peers: []string{p.Name}})

@@ -88,7 +88,7 @@ new one is attached it stops reading the old one and closes it.
                   "login_url": null, "login_code": null, "error": null, "peers": 4,
                   "account": { "name": "alice@example.com", "sso": true },
                   "exit_nodes": [ { "id": "gw", "name": "gw", "peers": [ "nas.netbird.cloud" ] } ],
-                  "devices": [ { "id": "nas.netbird.cloud", "name": "nas", "online": true,
+                  "devices": [ { "id": "nas.netbird.cloud", "name": "nas", "online": true, "relayed": false,
                                  "dns": "nas.netbird.cloud", "v4": "100.64.0.5", "v6": null,
                                  "network_v4": "100.64.0.5", "network_v6": null,
                                  "qualified": false, "qualified_name": "nas.work.netbird6", "qualified_v6": "fd12:3456:789a:1::6440:5",
@@ -106,7 +106,8 @@ is being sent into that network.
 
 `account` is null until connected, and its `name` is null or empty if the
 network doesn't say. `sso` is false when the device joined with a key.
-`latency_ms` is null unless `measureLatency(handle, id)` was called for that
+`relayed` is null
+without a connection to the device. `latency_ms` is null unless `measureLatency(handle, id)` was called for that
 profile in the last 20 seconds; call it every few seconds while someone is
 looking.
 

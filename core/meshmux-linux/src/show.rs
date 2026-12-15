@@ -125,6 +125,9 @@ pub fn device(status: &Value, profile: &str, name: &str) -> Result<(), String> {
         .find(|d| d["name"] == *name || d["id"] == *name)
         .ok_or_else(|| format!("no device {name:?} in {}", text(&p["name"])))?;
     println!("{} ({}, {})", text(&d["name"]), text(&p["name"]), online(d));
+    if let Some(relayed) = d["relayed"].as_bool() {
+        println!("  {}", if relayed { "connected through a relay" } else { "connected directly" });
+    }
     println!("  DNS   {}", text(&d["dns"]));
     println!("  IPv4  {}", d["v4"].as_str().unwrap_or("-"));
     println!("  IPv6  {}", d["v6"].as_str().unwrap_or("-"));

@@ -30,10 +30,11 @@ typedef void (*mmgo_packet_fn)(uint64_t handle, const uint8_t *packet, size_t le
  *       "domain":"netbird.cloud"|"tail1234.ts.net"|null,
  *       "prefixes":["100.64.0.0/10", ...],
  *       "peers":[{"name":"laptop.netbird.cloud","v4":"100.x.y.z"|null,"v6":"..."|null,
- *                 "online":true|false|null}, ...],
+ *                 "online":true|false|null, "relayed":true|false|null}, ...],
  *       "exit_nodes":[{"id":"...","name":"...","peers":["gw.netbird.cloud", ...]}, ...],
  *       "account":{"name":"alice@example.com","sso":true|false}|null}}
- * "online" is null when the client can't tell. An exit node's "id" is what
+ * "online" is null when the client can't tell. "relayed" says whether traffic
+ * takes a detour through a relay server; null when not connected to the device. An exit node's "id" is what
  * mmgo_set_exit_node takes; "peers" are the devices behind it.
  * In "login_url", "code" is what the page asks the user to compare (left out if
  * the network doesn't use codes), and "requested" tells whether this answers

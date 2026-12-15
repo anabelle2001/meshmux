@@ -344,6 +344,10 @@ func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 			peers := make([]nbPeer, 0, len(st.Peers))
 			for _, ps := range st.Peers {
 				p := nbPeer{FQDN: ps.FQDN, IP: ps.IP, IPv6: ps.IPv6, Online: online(ps.PubKey, ps.ConnStatus.String(), client.PeerExpired(ps.PubKey))}
+				if ps.ConnStatus.String() == "Connected" {
+					relayed := ps.Relayed
+					p.Relayed = &relayed
+				}
 				names[ps.PubKey] = fqdn(ps.FQDN)
 				for r := range ps.GetRoutes() {
 					p.Routes = append(p.Routes, r)
@@ -423,6 +427,7 @@ func nbOnline(connStatus string, expired bool, inState time.Duration) *bool {
 type nbPeer struct {
 	FQDN, IP, IPv6 string
 	Online         *bool
+	Relayed        *bool
 	Routes         []string
 }
 
@@ -444,7 +449,7 @@ func nbNetwork(selfV4, selfV6, selfFQDN string, peers []nbPeer) *network {
 		n.Prefixes = append(n.Prefixes, p.String())
 	}
 	for _, ps := range peers {
-		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6), Online: ps.Online})
+		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6), Online: ps.Online, Relayed: ps.Relayed})
 		for _, r := range ps.Routes {
 			p, err := netip.ParsePrefix(r)
 			// Domain routes aren't prefixes. Default routes (exit nodes)

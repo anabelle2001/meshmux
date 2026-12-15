@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Direct connections to devices on the same Wi-Fi, from Android 17 on. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+
     <!-- Lets the login notification / button find a browser for Custom Tabs on API 30+. -->
     <queries>
         <intent>

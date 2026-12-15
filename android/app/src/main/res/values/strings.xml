@@ -116,6 +116,8 @@
     <string name="state_needs_login">Needs login</string>
     <string name="configure">Configure</string>
     <string name="latency">%1$d ms</string>
+    <string name="direct">direct connection</string>
+    <string name="relayed">through a relay</string>
     <string name="latency_below_1">&lt; 1 ms</string>
 
     <string name="account_sso">Signed in with SSO</string>
