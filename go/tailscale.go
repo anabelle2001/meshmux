@@ -213,10 +213,11 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 		if st.BackendState != ipn.Running.String() {
 			continue
 		}
-		if err := b.applyExitNode(ctx, lc); err != nil && ctx.Err() == nil {
+		exit, err := b.applyExitNode(ctx, lc)
+		if err != nil && ctx.Err() == nil {
 			b.inst.logf("exit node: %v", err)
 		}
-		n := &network{Prefixes: append([]string(nil), tailscalePrefixes...)}
+		n := &network{Prefixes: append([]string(nil), tailscalePrefixes...), ExitNode: strp(exit)}
 		if st.Self != nil {
 			for _, a := range st.Self.TailscaleIPs {
 				if a.Is4() && n.SelfV4 == nil {
@@ -262,22 +263,26 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 }
 
 // applyExitNode brings the node's preferences in line with the wanted exit
-// node. They persist in the state file, so "none" has to be applied too.
-func (b *tsBackend) applyExitNode(ctx context.Context, lc *local.Client) error {
+// node, and returns the one that is in effect now. They persist in the state
+// file, so "none" has to be applied too.
+func (b *tsBackend) applyExitNode(ctx context.Context, lc *local.Client) (string, error) {
 	want := tailcfg.StableNodeID(b.inst.wantedExitNode())
 	prefs, err := lc.GetPrefs(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if prefs.ExitNodeID == want && !prefs.ExitNodeIP.IsValid() {
-		return nil
+		return string(want), nil
 	}
 	_, err = lc.EditPrefs(ctx, &ipn.MaskedPrefs{
 		Prefs:         ipn.Prefs{ExitNodeID: want},
 		ExitNodeIDSet: true,
 		ExitNodeIPSet: true,
 	})
-	return err
+	if err != nil {
+		return "", err
+	}
+	return string(want), nil
 }
 
 // halt shuts the running server down, if any, and waits for it.

@@ -309,6 +309,9 @@ fn read_tun(rt: &Weak<Runtime>, mut device: &File, stopped: &UnixStream) {
 fn ask_servers(query: &[u8], servers: &[SocketAddr], deadline: Instant) -> Result<Vec<u8>, String> {
     let mut problem = "no upstream servers".to_string();
     for server in servers {
+        if Instant::now() >= deadline {
+            break;
+        }
         match ask_server(query, *server, deadline.min(Instant::now() + DNS_SERVER_TIMEOUT)) {
             Ok(reply) => return Ok(reply),
             Err(e) => problem = format!("{server}: {e}"),

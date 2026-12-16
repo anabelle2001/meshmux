@@ -79,7 +79,7 @@ pub fn apply(store: &mut Store, status: Option<&Value>, req: &Request) -> Result
             let status = status.ok_or("meshmux isn't running, so the exit nodes aren't known")?;
             let (choice, label) = find_exit_node(store, status, profile.as_deref(), node)?;
             store.config.exit_node = Some(choice);
-            format!("internet traffic now goes through {label}")
+            format!("the exit node is now {label}")
         }
         Request::Device { profile, device, choice } => {
             let i = index(store, profile)?;

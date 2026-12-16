@@ -290,8 +290,11 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         CoreStatus.Exit state = s == null ? null : s.exit;
         CoreStatus.ProfileStatus network = s == null ? null : s.get(x.profile);
         boolean offline = network != null && Boolean.FALSE.equals(network.exitOnline(x.node));
-        int text = state == null || !state.active ? (state != null && state.blocked ? R.string.exit_blocked : R.string.exit_waiting)
-                : !state.offered || offline ? R.string.exit_gone : R.string.exit_via;
+        boolean gone = network != null && network.connected() && (offline || state != null && !state.offered);
+        int text;
+        if (state == null || !state.active && !state.blocked) text = R.string.exit_waiting;
+        else if (gone) text = R.string.exit_gone;
+        else text = state.active ? R.string.exit_via : R.string.exit_blocked;
         exitText.setText(getString(text, x.name, nameOf(x.profile)));
     }
 

@@ -130,16 +130,16 @@ fn sync(have: &mut HashSet<String>, want: &HashSet<String>, errors: &mut Vec<Str
     changes.extend(want.difference(have).map(|x| (x.clone(), true)));
     for (item, add) in changes {
         match change(&item, add) {
-            // What can't be removed is gone already, as far as we can tell.
-            Err(_) if !add => have.remove(&item),
-            Ok(()) if !add => have.remove(&item),
-            Ok(()) => have.insert(item),
-            Err(e) => {
-                errors.push(e);
-                false
-            }
-        };
+            Err(e) if add || !is_gone(&e) => errors.push(e),
+            _ if add => drop(have.insert(item)),
+            _ => drop(have.remove(&item)),
+        }
     }
+}
+
+/// Whether `ip` failed to delete something because it doesn't exist.
+fn is_gone(error: &str) -> bool {
+    ["No such process", "Cannot assign requested address", "Address not found"].iter().any(|m| error.contains(m))
 }
 
 /// How problems start that let internet traffic take the wrong way.
@@ -180,15 +180,8 @@ fn capture_internet(ifname: &str) -> Vec<String> {
                 continue;
             }
         };
-        let rules: [(&str, &[&str]); 3] = [
-            (PREF_OWN, &["uidrange", &own, "lookup", "main"]),
-            // The LAN and the overlays keep their routes; only "default" is skipped.
-            (PREF_SPECIFIC, &["lookup", "main", "suppress_prefixlength", "0"]),
-            // Last, so that a failure before it changes nothing.
-            (PREF_CAPTURE, &["lookup", TABLE]),
-        ];
-        for (pref, rule) in rules.iter().filter(|(pref, _)| !has_rule(&present, pref)) {
-            if let Err(e) = ip(&[&[family, "rule", "add", "pref", pref], *rule].concat()) {
+        for (pref, rule) in rules(&own).iter().filter(|(pref, rule)| !has_rule(&present, pref, rule)) {
+            if let Err(e) = ip(&[&[family, "rule", "add", "pref", pref], &rule[..]].concat()) {
                 errors.push(e);
                 break;
             }
@@ -197,9 +190,26 @@ fn capture_internet(ifname: &str) -> Vec<String> {
     errors
 }
 
-/// Whether the output of `ip rule show` has a rule of this priority.
-fn has_rule(rules: &str, pref: &str) -> bool {
-    rules.lines().any(|l| l.split(':').next() == Some(pref))
+/// Our rules, with their priorities. `own` is the range of user ids to exempt.
+fn rules(own: &str) -> [(&'static str, Vec<&str>); 3] {
+    [
+        (PREF_OWN, vec!["uidrange", own, "lookup", "main"]),
+        // The LAN and the overlays keep their routes; only "default" is skipped.
+        (PREF_SPECIFIC, vec!["lookup", "main", "suppress_prefixlength", "0"]),
+        // Last, so that a failure before it changes nothing.
+        (PREF_CAPTURE, vec!["lookup", TABLE]),
+    ]
+}
+
+/// Whether the output of `ip rule show` has this rule. The priority alone
+/// isn't enough: anyone may use it.
+fn has_rule(shown: &str, pref: &str, rule: &[&str]) -> bool {
+    shown.lines().filter_map(|l| l.split_once(':')).any(|(p, r)| {
+        let words: Vec<&str> = r.split_whitespace().collect();
+        // `ip` shows some of the arguments in another order, e.g.
+        // "from all lookup main suppress_prefixlength 0".
+        p == pref && words.starts_with(&["from", "all"]) && words.len() == rule.len() + 2 && rule.iter().all(|w| words.contains(w))
+    })
 }
 
 /// IPv4, and IPv6 unless it is turned off on this machine. (Then there is
@@ -212,8 +222,11 @@ fn families() -> impl Iterator<Item = &'static str> {
 /// Undoes [`capture_internet`]. Harmless if nothing is set up.
 fn release_internet() {
     for family in ["-4", "-6"] {
-        for pref in [PREF_CAPTURE, PREF_SPECIFIC, PREF_OWN] {
-            while ip(&[family, "rule", "del", "pref", pref]).is_ok() {}
+        // Whoever left them may have run as another user.
+        let shown = ip_output(&[family, "rule", "show", "pref", PREF_OWN]).unwrap_or_default();
+        let own = shown.split_whitespace().skip_while(|w| *w != "uidrange").nth(1).unwrap_or("0-0").to_owned();
+        for (pref, rule) in rules(&own).iter().rev() {
+            while ip(&[&[family, "rule", "del", "pref", pref], &rule[..]].concat()).is_ok() {}
         }
         let _ = ip(&[family, "route", "flush", "table", TABLE]);
     }
@@ -288,10 +301,14 @@ mod tests {
     }
 
     #[test]
-    fn rules_are_found_by_priority() {
-        let rules = "0:\tfrom all lookup local\n5180:\tfrom all uidrange 0-0 lookup main\n32766:\tfrom all lookup main\n";
-        assert!(has_rule(rules, "5180"));
-        assert!(!has_rule(rules, "518") && !has_rule(rules, "5182"));
+    fn only_our_own_rules_count() {
+        let shown = "0:\tfrom all lookup local\n5180:\tfrom all uidrange 998-998 lookup main\n\
+                     5181:\tfrom all lookup main suppress_prefixlength 0\n5182:\tfrom all lookup 99\n32766:\tfrom all lookup main\n";
+        let present = |own| rules(own).map(|(pref, rule)| has_rule(shown, pref, &rule));
+        assert_eq!(present("998-998"), [true, true, false], "somebody else's rule has the last one's priority");
+        assert_eq!(present("0-0"), [false, true, false]);
+        assert!(has_rule("5182:\tfrom all lookup 5252\n", PREF_CAPTURE, &["lookup", TABLE]));
+        assert!(!has_rule("5182:\tfrom all fwmark 0x1 lookup 5252\n", PREF_CAPTURE, &["lookup", TABLE]));
     }
 
     #[test]
@@ -303,5 +320,11 @@ mod tests {
         assert_eq!((&have, &errors[..]), (&set(&["keep", "new"]), &["bad".to_string()][..]));
         sync(&mut have, &want, &mut errors, |_, _| Ok(()));
         assert_eq!(have, want);
+        sync(&mut have, &set(&[]), &mut errors, |x, _| match x {
+            "keep" => Err("RTNETLINK answers: No such process".into()),
+            "new" => Err("Device or resource busy".into()),
+            _ => Ok(()),
+        });
+        assert_eq!(have, set(&["new"]), "what couldn't be removed is still there");
     }
 }

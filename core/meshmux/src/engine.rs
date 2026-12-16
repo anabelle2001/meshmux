@@ -112,11 +112,15 @@ pub enum InternetPolicy {
     Split,
     /// It enters the tunnel and is dropped.
     Block,
-    /// It goes out through this profile's exit node, and is dropped while the
-    /// profile can't carry it. Which peer is the exit is up to the backend.
+    /// It goes out through an exit node, and is dropped until the profile is
+    /// connected and its backend reports that very node to be in effect.
     /// Works in Qualified mode too: only the overlay's own addresses are
     /// translated.
-    Exit(String),
+    Exit {
+        profile: String,
+        /// [`ExitNode::id`](crate::ExitNode::id).
+        node: String,
+    },
 }
 
 struct Profile {
@@ -243,7 +247,7 @@ impl Engine {
 
     pub fn set_internet_policy(&mut self, policy: InternetPolicy) {
         if self.internet != policy {
-            if let InternetPolicy::Exit(old) = &self.internet {
+            if let InternetPolicy::Exit { profile: old, .. } = &self.internet {
                 self.snat.forget(old);
             }
             self.internet = policy;
@@ -256,8 +260,13 @@ impl Engine {
 
     /// The exit profile, if it is ready to carry traffic.
     fn exit_profile(&self) -> Option<&Profile> {
-        let InternetPolicy::Exit(id) = &self.internet else { return None };
-        self.profiles.iter().find(|p| p.config.id == *id && p.active() && (p.net.self_v4.is_some() || p.net.self_v6.is_some()))
+        let InternetPolicy::Exit { profile, node } = &self.internet else { return None };
+        self.profiles.iter().find(|p| {
+            p.config.id == *profile
+                && p.active()
+                && p.net.exit_node.as_ref() == Some(node)
+                && (p.net.self_v4.is_some() || p.net.self_v6.is_some())
+        })
     }
 
     /// Whether internet traffic currently goes through an exit node.
@@ -326,7 +335,7 @@ impl Engine {
     pub fn handle_network_packet(&self, id: &str, pkt: &[u8]) -> Option<Action> {
         let p = self.profiles.iter().find(|p| p.config.id == id)?;
         let info = packet::parse(pkt)?;
-        let from_internet = matches!(&self.internet, InternetPolicy::Exit(e) if e == id) && !p.knows(info.src);
+        let from_internet = matches!(&self.internet, InternetPolicy::Exit { profile, .. } if profile == id) && !p.knows(info.src);
         let mut reply_to = None;
         let translate = match p.config.mode {
             Mode::Off => return None,
@@ -626,6 +635,7 @@ mod tests {
             domain: Some("netbird.cloud".into()),
             prefixes: vec!["100.108.0.0/16".parse().unwrap()],
             peers: vec![peer("laptop.netbird.cloud", laptop)],
+            exit_node: Some("gw".into()),
             ..Default::default()
         };
         e.update_network("a", nb("100.108.0.1", "100.108.0.2"));
@@ -756,6 +766,10 @@ mod tests {
         assert_eq!(e.set_profiles(vec![p("a", "x", 0)]), Err(ConfigError::ReservedSlot));
     }
 
+    fn exit(profile: &str, node: &str) -> InternetPolicy {
+        InternetPolicy::Exit { profile: profile.into(), node: node.into() }
+    }
+
     fn with_override(modes: [Mode; 3], o: PeerOverride) -> Engine {
         let mut e = engine(modes);
         let mut configs: Vec<ProfileConfig> = e.profiles().cloned().collect();
@@ -850,7 +864,7 @@ mod tests {
             assert_eq!(e.handle_tun_packet(&ping_v4(me, site, 8)), None);
             assert!(!e.vpn_config().routes.iter().any(|r| r.prefix_len() == 0));
 
-            e.set_internet_policy(InternetPolicy::Exit("a".into()));
+            e.set_internet_policy(exit("a", "gw"));
             let (profile, info) = sent(&e, &ping_v4(me, site, 8)).unwrap();
             assert_eq!((profile.as_str(), info.src), ("a", "100.108.0.1".parse().unwrap()));
             let Some(Action::ToTun(back)) = e.handle_network_packet("a", &ping_v4(site, "100.108.0.1".parse().unwrap(), 0)) else { panic!() };
@@ -872,10 +886,13 @@ mod tests {
         let captured = |e: &Engine| e.vpn_config().routes.iter().filter(|r| r.prefix_len() == 0).count() == 2;
         assert!(!captured(&e));
 
-        e.set_internet_policy(InternetPolicy::Exit("a".into()));
+        e.set_internet_policy(exit("a", "gw"));
         assert!(!e.exit_active() && captured(&e), "profile is off");
         assert_eq!(e.handle_tun_packet(&ping), None);
-        e.set_internet_policy(InternetPolicy::Exit("b".into()));
+        e.set_internet_policy(exit("b", "other"));
+        assert!(!e.exit_active() && captured(&e), "the network still uses another exit node");
+        assert_eq!(e.handle_tun_packet(&ping), None);
+        e.set_internet_policy(exit("b", "gw"));
         assert!(e.exit_active());
         assert!(e.handle_tun_packet(&ping).is_some());
         e.update_network("b", NetworkState::default());

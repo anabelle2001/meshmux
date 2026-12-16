@@ -385,7 +385,7 @@ func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 			}
 			self := st.LocalPeerState
 			n := nbNetwork(self.IP, self.IPv6, self.FQDN, peers)
-			n.ExitNodes = b.syncExitNode(client, names)
+			n.ExitNodes, n.ExitNode = b.syncExitNode(client, names)
 			n.Account = &account{Name: email, SSO: email != "" || b.inst.cfg.SetupKey == ""}
 			b.inst.network(n)
 		}
@@ -399,11 +399,11 @@ func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 }
 
 // syncExitNode selects the wanted exit node if it isn't yet, and returns the
-// ones on offer. names maps public keys to peer names.
-func (b *nbBackend) syncExitNode(client *embed.Client, names map[string]string) []exitNode {
+// ones on offer and the one in effect. names maps public keys to peer names.
+func (b *nbBackend) syncExitNode(client *embed.Client, names map[string]string) ([]exitNode, *string) {
 	nodes, err := client.ExitNodes()
 	if err != nil {
-		return nil // engine not up yet
+		return nil, nil // engine not up yet
 	}
 	want := b.inst.wantedExitNode()
 	var out []exitNode
@@ -424,15 +424,16 @@ func (b *nbBackend) syncExitNode(client *embed.Client, names map[string]string) 
 			change = true
 		}
 	}
+	if !slices.ContainsFunc(nodes, func(n embed.ExitNode) bool { return n.ID == want }) {
+		want = "" // not offered (any more)
+	}
 	if change {
-		if !slices.ContainsFunc(nodes, func(n embed.ExitNode) bool { return n.ID == want }) {
-			want = "" // not offered (any more)
-		}
 		if err := client.SelectExitNode(want); err != nil {
 			b.inst.logf("exit node: %v", err)
+			return out, nil
 		}
 	}
-	return out
+	return out, strp(want)
 }
 
 // nbOfflineAfter is how long a connection attempt may take before the peer

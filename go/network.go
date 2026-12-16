@@ -14,7 +14,10 @@ type network struct {
 	Prefixes  []string   `json:"prefixes"`
 	Peers     []peer     `json:"peers"`
 	ExitNodes []exitNode `json:"exit_nodes"`
-	Account   *account   `json:"account"`
+	// ExitNode is the ID of the one in effect, or nil. It may lag behind the
+	// wanted one, or stay nil if that can't be applied.
+	ExitNode *string  `json:"exit_node"`
+	Account  *account `json:"account"`
 }
 
 // account is whose device this is.

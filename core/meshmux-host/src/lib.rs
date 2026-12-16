@@ -4,6 +4,7 @@
 
 mod backend;
 mod controller;
+mod lease;
 mod profile;
 mod status;
 

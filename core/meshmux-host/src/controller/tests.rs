@@ -72,6 +72,10 @@ impl Setup {
     fn new() -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("meshmux-test-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        Self::in_dir(dir)
+    }
+
+    fn in_dir(dir: PathBuf) -> Self {
         let events: Arc<Mutex<Vec<Value>>> = Arc::default();
         let sinks: Arc<Mutex<Vec<Arc<dyn EventSink>>>> = Arc::default();
         let (log, server): (Log, Arc<Mutex<()>>) = Default::default();
@@ -194,6 +198,30 @@ fn profiles_can_change_while_one_signs_out() {
     assert_eq!(s.profile(0)["state"], "starting");
 }
 
+/// Android restarts the service whenever it likes.
+#[test]
+fn a_new_controller_waits_for_the_last_ones_sign_out() {
+    let old = Setup::new();
+    old.c.set_profiles(vec![spec("a", Mode::On, 1, json!({}))]).unwrap();
+    let server = old.server.lock().unwrap();
+    let done = old.c.sign_out("a");
+    old.c.shutdown();
+
+    let new = Setup::in_dir(old.c.state_dir.clone());
+    new.c.set_profiles(vec![spec("a", Mode::On, 1, json!({}))]).unwrap();
+    assert!(new.calls().is_empty());
+    assert_eq!(new.profile(0)["state"], "stopped");
+    drop(server);
+    done.recv_timeout(SOON).unwrap().unwrap();
+    let deadline = std::time::Instant::now() + SOON;
+    while new.profile(0)["state"] != "starting" {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(new.c.state_dir.join("a").exists(), "the old one's cleanup came first");
+    assert_eq!(old.calls(), ["start a", "logout a", "stop a"], "and it started nothing more");
+}
+
 #[test]
 fn forgetting_is_for_good() {
     let s = Setup::new();
@@ -268,6 +296,7 @@ fn two_networks_on(c: &Controller) {
         let net = json!({
             "self_v4": "100.108.0.1", "domain": "netbird.cloud", "prefixes": ["100.108.0.0/16"],
             "peers": [{"name": format!("{id}-nas.netbird.cloud"), "v4": "100.108.0.2", "online": true}],
+            "exit_node": "gw",
             "exit_nodes": [{"id": "gw", "name": "gw", "peers": [format!("{id}-nas.netbird.cloud")]}],
         });
         c.runtime.engine_mut().update_network(id, serde_json::from_value(net).unwrap());
@@ -321,6 +350,9 @@ fn the_internet_is_blocked_unless_the_exit_carries_it() {
     two_networks_on(c);
     assert!(captured());
     assert_eq!(exit(), json!({"profile": "b", "node": "gw", "name": "gw", "active": true, "blocked": false, "offered": true}));
+    c.set_exit_node(Some(ExitChoice { profile: "b".into(), node: "gw2".into() })).unwrap();
+    assert_eq!(exit()["blocked"], true, "until the network has switched");
+    c.set_exit_node(Some(ExitChoice { profile: "b".into(), node: "gw".into() })).unwrap();
     s.event(0, "b", json!({ "type": "state", "state": "error", "error": "x" }));
     assert!(captured(), "trouble doesn't open another way out");
 

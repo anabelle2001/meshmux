@@ -19,7 +19,9 @@ accounts ("profiles") on any mix of networks.
 |---|---|---|
 | `core/meshmux` | Rust | The reusable core: router, address translation, DNS. No Android code. |
 | `core/meshmux-go` | Rust | Backends implemented by the Go library, over its C ABI. |
-| `core/meshmux-jni` | Rust | Android glue: profile lifecycle + JNI for `dev.meshmux.core.MeshMux`. |
+| `core/meshmux-host` | Rust | What every app needs: which clients run, sign-in and out, the exit node, status. |
+| `core/meshmux-jni` | Rust | JNI for `dev.meshmux.core.MeshMux`. |
+| `core/meshmux-linux` | Rust | Linux daemon, command line and terminal UI. |
 | `go/` | Go | `libmeshmux_go.so`: the vendored clients, each behind an in-memory TUN. C ABI in `go/meshmux_go.h`. |
 | `vendor/tailscale`, `vendor/netbird` | Go | Upstream clients, pinned submodules. Small patches live in `patches/`. |
 | `android/` | Java | UI, VpnService, persistence. |
@@ -134,7 +136,7 @@ Requirements and trade-offs:
   that test on IPv4-only networks. Packets to `2000::` itself are dropped.
   **Needs verifying on real devices.**
 * The profile's own IPv6 overlay (NetBird's, Tailscale's `fd7a:...`) isn't
-  exposed in this mode, nor are subnet routes or exit nodes yet.
+  exposed in this mode, nor are subnet routes yet. Its exit nodes work.
 * Fragments, IPv6 extension headers and ICMP errors aren't translated
   yet (dropped). Path-MTU discovery therefore relies on the clamped MSS.
 
@@ -172,7 +174,9 @@ While an exit node is chosen:
 * Both `0.0.0.0/0` and `::/0` go into the tunnel, even if the exit only carries
   IPv4, so IPv6 can't slip past it.
 * Whenever the exit node can't be used, traffic is blocked, not sent directly:
-  before the network first connects, in an outage, while signing out. The one
+  before the network first connects, while it switches from another exit node,
+  in an outage, while signing out. The client has to confirm that the chosen
+  node is in effect. The one
   exception is a profile that needs a login: its page has to be reachable.
 * If Linux refuses the routing rules, that can't be enforced. `meshmux status`
   says so, and it is tried again every 10 seconds.

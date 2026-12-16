@@ -113,6 +113,12 @@ impl Store {
         self.config.profiles.iter().position(|p| p.label == label || p.id == label || p.name.eq_ignore_ascii_case(label))
     }
 
+    /// Whether internet traffic should go through an exit node.
+    pub fn uses_exit_node(&self) -> bool {
+        let on = |id: &str| self.config.profiles.iter().any(|p| p.id == id && p.mode != Mode::Off);
+        self.config.enabled && self.config.exit_node.as_ref().is_some_and(|e| on(&e.profile))
+    }
+
     pub fn specs(&self) -> Vec<ProfileSpec> {
         self.config
             .profiles

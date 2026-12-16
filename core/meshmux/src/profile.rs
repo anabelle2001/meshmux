@@ -150,6 +150,9 @@ pub struct NetworkState {
     pub prefixes: Vec<Prefix>,
     pub peers: Vec<Peer>,
     pub exit_nodes: Vec<ExitNode>,
+    /// [`ExitNode::id`] of the one in effect. It may lag behind the one the
+    /// backend was asked to use.
+    pub exit_node: Option<String>,
     pub account: Option<Account>,
 }
 

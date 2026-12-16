@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::backend::{BackendFactory, StartableBackend};
+use crate::lease::Lease;
 use crate::profile::{valid_id, ExitChoice, ProfileSpec};
 use crate::status::{self, ProfileStatus};
 
@@ -56,8 +57,9 @@ struct State {
     /// The latest profile list, by id.
     specs: HashMap<String, ProfileSpec>,
     running: HashMap<String, Running>,
-    /// Profiles whose last client is still signing out. It owns the state
-    /// directory, so no other may start until it is done.
+    /// Profiles whose last client is still signing out, or that of an earlier
+    /// controller. It owns the state directory, so no other may start until it
+    /// is done.
     leaving: HashSet<String>,
     status: HashMap<String, ProfileStatus>,
     exit: Option<ExitChoice>,
@@ -75,7 +77,7 @@ impl State {
         let wanted = self.specs.get(&exit.profile).is_some_and(|s| s.mode != Mode::Off);
         let needs_login = self.status.get(&exit.profile).is_some_and(|s| s.state == "needs_login");
         if wanted && !needs_login {
-            InternetPolicy::Exit(exit.profile.clone())
+            InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() }
         } else {
             InternetPolicy::Split
         }
@@ -89,8 +91,8 @@ pub struct Controller {
     notify: Box<dyn Fn(Value) + Send + Sync>,
     lifecycle: Mutex<()>,
     state: Mutex<State>,
-    last_vpn: Mutex<VpnConfig>,
-    last_conflicts: Mutex<Vec<Conflict>>,
+    /// What front ends were last told about.
+    announced: Mutex<(VpnConfig, Vec<Conflict>)>,
     me: Weak<Controller>,
 }
 
@@ -134,8 +136,7 @@ impl Controller {
             notify,
             lifecycle: Mutex::default(),
             state: Mutex::default(),
-            last_vpn: Mutex::new(initial_vpn),
-            last_conflicts: Mutex::default(),
+            announced: Mutex::new((initial_vpn, Vec::new())),
             me: me.clone(),
         }))
     }
@@ -205,7 +206,7 @@ impl Controller {
             let involved = |id: &str| [&previous, &choice].iter().any(|c| c.as_ref().is_some_and(|c| c.profile == id));
             state.running.iter().filter(|(id, _)| involved(id)).map(|(id, r)| (id.clone(), r.backend.clone())).collect()
         };
-        // Block first, so nothing slips out while the client switches.
+        // First, so internet traffic waits while the client switches.
         self.apply_internet_policy();
         let mut result = Ok(());
         for (id, b) in backends {
@@ -238,12 +239,23 @@ impl Controller {
     /// Starts a profile's client if it should have one and has none. The
     /// caller holds `lifecycle`.
     fn start_if_wanted(&self, id: &str) {
+        let dir = self.state_dir.join(id);
+        let lease = Lease::try_take(&dir);
         let (spec, generation, node) = {
             let mut state = self.state.lock().unwrap();
             if state.shut_down || state.running.contains_key(id) || state.leaving.contains(id) {
                 return;
             }
             let Some(spec) = state.specs.get(id).filter(|s| s.mode != Mode::Off).cloned() else { return };
+            if lease.is_none() {
+                state.leaving.insert(id.to_owned());
+                let (Some(me), id) = (self.me.upgrade(), id.to_owned()) else { return };
+                std::thread::spawn(move || {
+                    drop(Lease::take(&dir));
+                    me.has_left(&id);
+                });
+                return;
+            }
             state.generation += 1;
             // Also when there is none: the client may remember an old one.
             let node = state.exit.as_ref().filter(|c| c.profile == id).map_or(String::new(), |c| c.node.clone());
@@ -254,7 +266,7 @@ impl Controller {
         let created = std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700) // it will hold the network identity
-            .create(self.state_dir.join(id))
+            .create(&dir)
             .map_err(|e| format!("creating state dir: {e}"))
             .and_then(|_| (self.factory)(&self.runtime, id, &config, sink));
         let started = created.and_then(|backend| {
@@ -295,17 +307,17 @@ impl Controller {
 
     /// Emits `vpn_config_changed` / `conflicts_changed` if they changed.
     pub fn check_changes(&self) {
-        let (vpn, conflicts) = {
-            let e = self.runtime.engine();
-            (e.vpn_config(), e.conflicts())
-        };
-        let vpn_changed = {
-            let mut last = self.last_vpn.lock().unwrap();
-            std::mem::replace(&mut *last, vpn.clone()) != vpn
-        };
-        let conflicts_changed = {
-            let mut last = self.last_conflicts.lock().unwrap();
-            std::mem::replace(&mut *last, conflicts.clone()) != conflicts
+        let (vpn_changed, conflicts_changed) = {
+            // Held while looking, so that threads can't overtake each other
+            // and leave an old picture behind.
+            let mut announced = self.announced.lock().unwrap();
+            let (vpn, conflicts) = {
+                let e = self.runtime.engine();
+                (e.vpn_config(), e.conflicts())
+            };
+            let changed = (vpn != announced.0, conflicts != announced.1);
+            *announced = (vpn, conflicts);
+            changed
         };
         if vpn_changed {
             (self.notify)(json!({ "type": "vpn_config_changed" }));
@@ -386,11 +398,13 @@ impl Controller {
         }
         self.apply_internet_policy();
         self.check_changes();
+        let dir = self.state_dir.join(id);
+        let lease = Lease::try_take(&dir); // now, before anyone else can
         drop(lifecycle);
 
         let id = id.to_owned();
         std::thread::spawn(move || {
-            let dir = me.state_dir.join(&id);
+            let lease = lease.unwrap_or_else(|| Lease::take(&dir));
             // For a profile that is off: a client that isn't started, just to
             // tell the server.
             let client = client.or_else(|| {
@@ -409,17 +423,21 @@ impl Controller {
                     result = result.and(Err(format!("{}: {e}", dir.display())));
                 }
             }
-            {
-                let _lifecycle = me.lifecycle.lock().unwrap();
-                me.disconnect(&id); // what it reported meanwhile
-                me.state.lock().unwrap().leaving.remove(&id);
-                me.start_if_wanted(&id);
-                me.apply_internet_policy();
-                me.check_changes();
-            }
+            drop(lease);
+            me.has_left(&id);
             let _ = tx.send(result);
         });
         done
+    }
+
+    /// The last client is done with the state directory.
+    fn has_left(&self, id: &str) {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.disconnect(id); // what it reported meanwhile
+        self.state.lock().unwrap().leaving.remove(id);
+        self.start_if_wanted(id);
+        self.apply_internet_policy();
+        self.check_changes();
     }
 
     /// Everything a front end shows (docs/jni.md).

@@ -57,7 +57,14 @@ pub fn exit_summary(status: &Value) -> String {
     let state = match (x["active"] == true, x["offered"] == true) {
         (true, true) => "",
         (true, false) => " - not available, internet traffic is blocked",
-        (false, _) if x["blocked"] == true => " - not connected, internet traffic is blocked until it is",
+        (false, offered) if x["blocked"] == true => {
+            let connected = list(&status["profiles"]).any(|p| p["id"] == x["profile"] && p["state"] == "connected");
+            if connected && !offered {
+                " - not available, internet traffic is blocked"
+            } else {
+                " - not connected, internet traffic is blocked until it is"
+            }
+        }
         (false, _) => " - off or not logged in, internet traffic goes out directly",
     };
     if let Some(problem) = x["problem"].as_str() {

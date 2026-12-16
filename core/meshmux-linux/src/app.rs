@@ -7,7 +7,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use meshmux::Mode;
+use meshmux::{InternetPolicy, Mode};
 use meshmux_host::{go_factory, ExitChoice, Config as HostConfig, Controller};
 use serde_json::{json, Value};
 
@@ -88,6 +88,11 @@ impl App {
         };
         app.note(format!("TUN {ifname} up; DNS {}", dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")));
         app.update_upstream();
+        if app.store.uses_exit_node() {
+            // Until the clients have been started and the real policy is known.
+            app.controller.runtime.engine_mut().set_internet_policy(InternetPolicy::Block);
+            app.apply_network();
+        }
         app.apply_profiles();
         app.apply_network();
         Ok(app)
@@ -132,16 +137,20 @@ impl App {
 
     fn apply_network(&mut self) {
         let cfg = self.controller.vpn_config();
-        let problems = self.interface.apply(&cfg);
+        let mut problems = self.interface.apply(&cfg);
+        problems.extend(self.apply_dns(&cfg.dns_servers));
         if problems != self.problems {
             problems.iter().for_each(|e| self.note(e.clone()));
             if problems.is_empty() {
-                self.note("the interface is set up after all".into());
+                self.note("the network is set up after all".into());
             }
             self.problems = problems;
         }
         self.checked = Instant::now();
+    }
 
+    /// Sends our names, and only those, to the core's resolver.
+    fn apply_dns(&mut self, servers: &[IpAddr]) -> Option<String> {
         let mut domains = vec!["netbird6".to_string(), "tailscale6".to_string()];
         if let Some(profiles) = self.controller.status()["profiles"].as_array() {
             for (p, conf) in profiles.iter().zip(&self.store.config.profiles) {
@@ -153,14 +162,16 @@ impl App {
             }
         }
         domains.dedup();
-        if domains != self.dns_domains {
-            match net::configure_resolved(self.interface.name(), &cfg.dns_servers, &domains) {
-                Some(Ok(())) => self.note(format!("systemd-resolved: {} -> {:?}", self.interface.name(), domains)),
-                Some(Err(e)) => self.note(format!("couldn't set up split DNS: {e}")),
-                None => {}
-            }
-            self.dns_domains = domains;
+        if domains == self.dns_domains {
+            return None;
         }
+        match net::configure_resolved(self.interface.name(), servers, &domains) {
+            Some(Err(e)) => return Some(format!("couldn't set up split DNS: {e}")),
+            Some(Ok(())) => self.note(format!("systemd-resolved: {} -> {:?}", self.interface.name(), domains)),
+            None => {}
+        }
+        self.dns_domains = domains;
+        None
     }
 
     /// Handles queued core events and control requests. Call often.
@@ -242,7 +253,15 @@ impl App {
         }
         self.apply_profiles();
         self.apply_network();
-        Ok(json!(msg))
+        match (req, self.internet_problem()) {
+            (Request::ExitNode { node: Some(_), .. }, Some(problem)) => Err(format!("{msg}, but internet traffic may still go out directly ({problem})")),
+            _ => Ok(json!(msg)),
+        }
+    }
+
+    /// Why internet traffic may take the wrong way, if it may.
+    fn internet_problem(&self) -> Option<&String> {
+        self.problems.iter().find(|p| p.starts_with(net::INTERNET_PROBLEM))
     }
 
     /// [`App::handle`] for the TUI: problems go to the event log.
@@ -284,8 +303,7 @@ impl App {
     pub fn status(&self) -> Value {
         let mut s = self.controller.status();
         if !s["exit_node"].is_null() {
-            let problem = self.problems.iter().find(|p| p.starts_with(net::INTERNET_PROBLEM));
-            s["exit_node"]["problem"] = json!(problem);
+            s["exit_node"]["problem"] = json!(self.internet_problem());
         }
         s["enabled"] = json!(self.store.config.enabled);
         for (out, p) in s["profiles"].as_array_mut().into_iter().flatten().zip(&self.store.config.profiles) {
