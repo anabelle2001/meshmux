@@ -162,7 +162,7 @@ pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>
             st.peers = n.peers.len();
             st.domain = n.domain.clone();
             if p.mode != Mode::Off {
-                let latency = |peer: &Peer| peer.v4.and_then(|v4| rt.pings.latency(&p.id, v4));
+                let latency = |peer: &Peer| peer.v4.and_then(|v4| rt.latency(&p.id, v4));
                 st.devices = n.peers.iter().map(|peer| device(&e, p, n.short_name(peer), peer, latency(peer))).collect();
                 st.account = n.account.clone();
                 st.exit_nodes = n.exit_nodes.clone();

@@ -183,24 +183,15 @@ impl SourceNat {
         }
     }
 
-    /// The Qualified address an IPv4 packet from the network has to be
-    /// translated back to, if it answers a [`translated`](Self::translated)
-    /// flow.
-    pub fn qualified_reply(&self, profile: &str, pkt: &[u8]) -> Option<Ipv6Addr> {
-        let info = packet::parse(pkt)?;
-        match self.original(profile, pkt, &info)? {
-            IpAddr::V6(a) if info.src.is_ipv4() => Some(a),
-            _ => None,
-        }
-    }
-
     fn outbound_key(profile: &str, pkt: &[u8], info: &IpInfo) -> Option<FlowKey> {
         let (sport, dport) = ports(pkt, info)?;
         Some(FlowKey { profile: profile.to_owned(), proto: info.proto, remote: info.dst, remote_port: dport, local_port: sport })
     }
 
-    /// The address the application used for the flow this packet answers.
-    fn original(&self, profile: &str, pkt: &[u8], info: &IpInfo) -> Option<IpAddr> {
+    /// The address the application used for the flow this packet from the
+    /// network answers, if that wasn't the profile's own: a Qualified one after
+    /// [`translated`](Self::translated), else one of the packet's family.
+    pub fn original(&self, profile: &str, pkt: &[u8], info: &IpInfo) -> Option<IpAddr> {
         let now = Instant::now();
         let fragment =
             info.fragment.map(|f| FragmentKey { profile: profile.to_owned(), proto: info.proto, src: info.src, dst: info.dst, id: f.id });
@@ -216,19 +207,17 @@ impl SourceNat {
         Some(original)
     }
 
-    /// Rewrites the destination of a reply back to the address the
-    /// application used, if the flow was rewritten on the way out.
-    pub fn inbound(&self, profile: &str, pkt: &[u8]) -> Option<Vec<u8>> {
-        let info = packet::parse(pkt)?;
-        let original = self.original(profile, pkt, &info).filter(|a| a.is_ipv4() == info.dst.is_ipv4())?;
-        Some(rewrite(pkt, &info, Side::Destination, original))
+    /// Rewrites the destination of a reply to what [`original`](Self::original)
+    /// found, which has to be of the same address family.
+    pub fn restore(pkt: &[u8], info: &IpInfo, original: IpAddr) -> Vec<u8> {
+        rewrite(pkt, info, Side::Destination, original)
     }
 
-    /// Forgets every flow of a profile (e.g. when it leaves On mode).
-    pub fn forget(&self, profile: &str) {
+    /// Forgets a profile's flows with these remote addresses.
+    pub fn forget(&self, profile: &str, which: impl Fn(IpAddr) -> bool) {
         let mut table = self.table.lock().unwrap();
-        table.flows.retain(|k, _| k.profile != profile);
-        table.fragments.retain(|k, _| k.profile != profile);
+        table.flows.retain(|k, _| k.profile != profile || !which(k.remote));
+        table.fragments.retain(|k, _| k.profile != profile || !which(k.src));
     }
 
     #[cfg(test)]
@@ -292,6 +281,11 @@ mod tests {
         p
     }
 
+    fn inbound(nat: &SourceNat, profile: &str, pkt: &[u8]) -> Option<Vec<u8>> {
+        let info = packet::parse(pkt)?;
+        nat.original(profile, pkt, &info).map(|a| SourceNat::restore(pkt, &info, a))
+    }
+
     fn header_ok(p: &[u8]) -> bool {
         packet::finish(packet::sum(0, &p[..IPV4_HEADER])) == 0
     }
@@ -305,15 +299,15 @@ mod tests {
         assert_eq!(info.src, own);
         assert!(l4_checksum_ok(&out) && header_ok(&out));
 
-        let back = nat.inbound("b", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4000)).unwrap();
+        let back = inbound(&nat, "b", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4000)).unwrap();
         let info = packet::parse(&back).unwrap();
         assert_eq!(info.dst, "100.108.0.1".parse::<IpAddr>().unwrap());
         assert!(l4_checksum_ok(&back) && header_ok(&back));
 
         // Unrelated replies and other profiles are left alone.
-        assert!(nat.inbound("b", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4001)).is_none());
-        assert!(nat.inbound("a", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4000)).is_none());
-        nat.forget("b");
+        assert!(inbound(&nat, "b", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4001)).is_none());
+        assert!(inbound(&nat, "a", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4000)).is_none());
+        nat.forget("b", |_| true);
         assert_eq!(nat.len(), 0);
     }
 
@@ -329,7 +323,7 @@ mod tests {
         assert!(nat.outbound("b", &error, own).is_some());
         assert_eq!(nat.len(), 1, "an ICMP error is no flow");
         let reply = ping_v4("100.108.0.2".parse().unwrap(), "100.108.0.9".parse().unwrap(), 0);
-        let back = nat.inbound("b", &reply).unwrap();
+        let back = inbound(&nat, "b", &reply).unwrap();
         assert_eq!(packet::parse(&back).unwrap().dst, "100.108.0.1".parse::<IpAddr>().unwrap());
     }
 
@@ -371,8 +365,8 @@ mod tests {
         assert_eq!(nat.len(), 1);
 
         let [a, b] = split(&udp_v4("100.108.0.2", 53, "100.108.0.9", 4000), 8, 78);
-        assert!(nat.inbound("b", &b).is_none(), "its first piece hasn't come by");
-        let (a, b) = (nat.inbound("b", &a).unwrap(), nat.inbound("b", &b).unwrap());
+        assert!(inbound(&nat, "b", &b).is_none(), "its first piece hasn't come by");
+        let (a, b) = (inbound(&nat, "b", &a).unwrap(), inbound(&nat, "b", &b).unwrap());
         assert!(l4_checksum_ok(&join(&a, &b)));
         assert_eq!(packet::parse(&b).unwrap().dst, "100.108.0.1".parse::<IpAddr>().unwrap());
     }

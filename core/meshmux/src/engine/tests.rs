@@ -330,3 +330,44 @@ fn unreadable_queries_are_not_forwarded() {
     let pkt = packet::build_udp6("fd12:3456:789a::1".parse().unwrap(), 5353, e.plan().dns_server(), 53, &q);
     assert!(matches!(e.handle_tun_packet(&pkt), Some(Action::ToTun(_))));
 }
+
+#[test]
+fn replies_find_the_address_they_were_sent_from() {
+    for mode in [Mode::Qualified, Mode::On] {
+        let e = engine([mode, Mode::Off, Mode::Off]);
+        let q = e.plan().synthesize(1, "100.108.0.2".parse().unwrap());
+        // The host may not have the profile's own address on the device yet.
+        let host = e.plan().host_address();
+        let Some(Action::ToNetwork { packet: out, .. }) = e.handle_tun_packet(&tcp_syn_v6(host, q)) else { panic!() };
+        let Some(Action::ToTun(back)) = e.handle_network_packet("a", &swap_direction(&out)) else { panic!() };
+        assert_eq!(packet::parse(&back).unwrap().dst, IpAddr::V6(host), "{mode}");
+    }
+}
+
+#[test]
+fn changing_the_exit_keeps_connections_inside_the_network() {
+    let mut e = engine([Mode::Off, Mode::On, Mode::On]);
+    e.set_internet_policy(exit("b", "gw"));
+    // The OS picked the tailnet's address for both.
+    let other: Ipv4Addr = "100.90.0.1".parse().unwrap();
+    let (inside, outside): (Ipv4Addr, Ipv4Addr) = ("100.108.0.2".parse().unwrap(), "93.184.216.34".parse().unwrap());
+    let reply_goes_to = |e: &Engine, from| {
+        let Some(Action::ToTun(back)) = e.handle_network_packet("b", &ping_v4(from, "100.108.0.9".parse().unwrap(), 0)) else { panic!() };
+        packet::parse(&back).unwrap().dst
+    };
+    for remote in [inside, outside] {
+        e.handle_tun_packet(&ping_v4(other, remote, 8)).unwrap();
+        assert_eq!(reply_goes_to(&e, remote), IpAddr::V4(other));
+    }
+    e.set_internet_policy(InternetPolicy::Split);
+    assert_eq!(reply_goes_to(&e, inside), IpAddr::V4(other));
+    assert_ne!(reply_goes_to(&e, outside), IpAddr::V4(other));
+}
+
+#[test]
+fn an_address_given_up_is_not_routed_by_prefix() {
+    let e = with_override([Mode::On, Mode::Off, Mode::Off], PeerOverride::Qualified);
+    let me = "100.108.0.1".parse().unwrap();
+    assert_eq!(e.handle_tun_packet(&ping_v4(me, "100.108.0.2".parse().unwrap(), 8)), None, "its answers would be translated");
+    assert!(e.handle_tun_packet(&ping_v4(me, "100.108.0.3".parse().unwrap(), 8)).is_some());
+}

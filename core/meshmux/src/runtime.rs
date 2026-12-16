@@ -79,7 +79,7 @@ pub struct Stats {
 
 pub struct Runtime {
     pub stats: Stats,
-    pub pings: Pings,
+    pings: Pings,
     forwarder: RwLock<Option<Arc<DnsForwarder>>>,
     pending: Mutex<HashMap<u64, Pending>>,
     next_query: AtomicU64,
@@ -136,8 +136,11 @@ impl Runtime {
     /// Starts reading a TUN device. Any previous one is stopped and closed.
     pub fn attach_tun(self: &Arc<Self>, fd: OwnedFd) -> io::Result<()> {
         // SAFETY: fcntl on a descriptor we own; failure is reported.
-        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
+        unsafe {
+            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         let device = Arc::new(File::from(fd));
         let (running, stopped) = UnixStream::pair()?;
@@ -177,7 +180,7 @@ impl Runtime {
     }
 
     /// Pings a profile's peers (not those known to be offline). The results
-    /// turn up in [`Runtime::pings`].
+    /// turn up in [`latency`](Self::latency).
     pub fn measure_latency(&self, profile: &str) {
         let Some(backend) = self.backends.read().unwrap().get(profile).cloned() else { return };
         let requests = {
@@ -189,6 +192,11 @@ impl Runtime {
         for r in requests {
             backend.send(&r);
         }
+    }
+
+    /// The round trip to a peer, if measured lately.
+    pub fn latency(&self, profile: &str, peer: Ipv4Addr) -> Option<Duration> {
+        self.pings.latency(profile, peer)
     }
 
     fn write_tun(&self, pkt: &[u8]) {

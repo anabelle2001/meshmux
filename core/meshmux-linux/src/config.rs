@@ -119,7 +119,7 @@ impl Store {
     }
 
     pub fn add(&mut self, name: String, kind: Kind, label: String, backend: Value) -> Result<&Profile, String> {
-        if !meshmux::profile::valid_label(&label) {
+        if !meshmux::valid_label(&label) {
             return Err(format!("{label:?} isn't a valid label (lowercase letters, digits, '-')"));
         }
         if self.config.profiles.iter().any(|p| p.kind == kind && p.label == label) {

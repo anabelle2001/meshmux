@@ -33,7 +33,8 @@ pub mod addr;
 mod dns;
 pub mod engine;
 mod packet;
-pub mod ping;
+#[cfg(feature = "runtime")]
+mod ping;
 pub mod profile;
 #[cfg(feature = "runtime")]
 pub mod runtime;
@@ -42,4 +43,4 @@ mod snat;
 
 pub use addr::{AddressPlan, Prefix};
 pub use engine::{Action, Collision, ConfigError, Conflict, ConflictReason, Engine, InterfaceAddress, InternetPolicy, VpnConfig, MIN_MTU};
-pub use profile::{Account, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};
+pub use profile::{valid_label, Account, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};

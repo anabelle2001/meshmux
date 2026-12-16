@@ -29,15 +29,15 @@ impl Engine {
     }
 
     /// Answers a DNS query, or says to forward it (`None`).
-    fn resolve(&self, name: &str, qtype: u16) -> Option<Answer> {
+    fn resolve(&self, name: &str) -> Option<Answer> {
         let name = name.trim_end_matches('.').to_ascii_lowercase();
-        if let Some(answer) = self.resolve_qualified(&name, qtype) {
+        if let Some(answer) = self.resolve_qualified(&name) {
             return Some(answer);
         }
         self.resolve_on(&name)
     }
 
-    fn resolve_qualified(&self, name: &str, _qtype: u16) -> Option<Answer> {
+    fn resolve_qualified(&self, name: &str) -> Option<Answer> {
         let suffix = [Kind::NetBird, Kind::Tailscale]
             .into_iter()
             .map(Kind::qualified_suffix)
@@ -96,7 +96,7 @@ impl Engine {
         let Some(query) = dns::parse_query(msg) else {
             return dns::refuse(msg).map(|reply| Action::ToTun(self.dns_reply(client, &reply)));
         };
-        match self.resolve(&query.name, query.qtype) {
+        match self.resolve(&query.name) {
             Some(answer) => {
                 let reply = dns::build_response(msg, &query, &answer, DNS_TTL);
                 Some(Action::ToTun(self.dns_reply(client, &reply)))

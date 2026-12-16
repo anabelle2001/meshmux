@@ -114,6 +114,12 @@ impl Profile {
         }
     }
 
+    /// Whether this is the own address of a peer that has to be reached
+    /// through its Qualified one.
+    fn owns_qualified(&self, ip: IpAddr) -> bool {
+        self.net.peers.iter().any(|peer| peer.has_addr(ip) && self.is_qualified(peer))
+    }
+
     /// The peers that use their own addresses on this device.
     fn native_peers(&self) -> impl Iterator<Item = &Peer> {
         self.net.peers.iter().filter(|p| self.config.mode == Mode::On && !self.is_qualified(p))
@@ -184,7 +190,7 @@ impl Engine {
         }
         for p in &self.profiles {
             if !configs.iter().any(|c| c.id == p.config.id && c.mode == p.config.mode) {
-                self.snat.forget(&p.config.id);
+                self.snat.forget(&p.config.id, |_| true);
             }
         }
         let mut old: Vec<Profile> = std::mem::take(&mut self.profiles);
@@ -200,8 +206,12 @@ impl Engine {
 
     pub fn set_internet_policy(&mut self, policy: InternetPolicy) {
         if self.internet != policy {
+            // Connections to the internet end with a change of exit. Those
+            // within its network go on.
             if let InternetPolicy::Exit { profile: old, .. } = &self.internet {
-                self.snat.forget(old);
+                if let Some(p) = self.profiles.iter().find(|p| p.config.id == *old) {
+                    self.snat.forget(old, |remote| !p.knows(remote));
+                }
             }
             self.internet = policy;
         }
@@ -263,9 +273,7 @@ impl Engine {
                     let me = p.net.self_v4?;
                     let out = siit::v6_to_v4(pkt, me, peer_v4, Some(self.max_mss()))?;
                     if let IpAddr::V6(src) = info.src {
-                        if p.config.mode == Mode::On {
-                            self.snat.translated(&p.config.id, &out, src);
-                        }
+                        self.snat.translated(&p.config.id, &out, src);
                     }
                     return Some(Action::ToNetwork { profile: p.config.id.clone(), packet: out });
                 }
@@ -296,34 +304,31 @@ impl Engine {
 
     /// Routes a packet a backend received from its network.
     pub fn handle_network_packet(&self, id: &str, pkt: &[u8]) -> Option<Action> {
-        let p = self.profiles.iter().find(|p| p.config.id == id)?;
+        let p = self.profiles.iter().find(|p| p.config.id == id && p.active())?;
         let info = packet::parse(pkt)?;
         let from_internet = matches!(&self.internet, InternetPolicy::Exit { profile, .. } if profile == id) && !p.knows(info.src);
-        let mut reply_to = None;
-        let translate = match p.config.mode {
-            Mode::Off => return None,
-            Mode::On => {
-                reply_to = self.snat.qualified_reply(id, pkt);
-                reply_to.is_some() || p.net.peers.iter().any(|peer| peer.has_addr(info.src) && p.is_qualified(peer))
-            }
-            Mode::Qualified => !from_internet,
+        // What the application was talking from, if not our own address.
+        let original = self.snat.original(id, pkt, &info);
+        let reply_to = match original {
+            Some(IpAddr::V6(a)) if info.src.is_ipv4() => Some(a),
+            _ => None,
         };
-        match translate {
-            false => Some(Action::ToTun(self.snat.inbound(id, pkt).unwrap_or_else(|| pkt.to_vec()))),
-            true => {
-                let (IpAddr::V4(src), IpAddr::V4(dst)) = (info.src, info.dst) else {
-                    return None; // the profile's own IPv6 overlay isn't exposed
-                };
-                let slot = p.config.slot;
-                let out = siit::v4_to_v6(
-                    pkt,
-                    self.plan.synthesize(slot, src),
-                    reply_to.unwrap_or_else(|| self.plan.synthesize(slot, dst)),
-                    Some(self.max_mss()),
-                )?;
-                Some(Action::ToTun(out))
-            }
+        let translate = match p.config.mode {
+            Mode::On => reply_to.is_some() || p.owns_qualified(info.src),
+            _ => !from_internet,
+        };
+        if !translate {
+            return Some(Action::ToTun(match original.filter(|a| a.is_ipv4() == info.dst.is_ipv4()) {
+                Some(a) => SourceNat::restore(pkt, &info, a),
+                None => pkt.to_vec(),
+            }));
         }
+        let (IpAddr::V4(src), IpAddr::V4(dst)) = (info.src, info.dst) else {
+            return None; // the profile's own IPv6 overlay isn't exposed
+        };
+        let slot = p.config.slot;
+        let reply_to = reply_to.unwrap_or_else(|| self.plan.synthesize(slot, dst));
+        siit::v4_to_v6(pkt, self.plan.synthesize(slot, src), reply_to, Some(self.max_mss())).map(Action::ToTun)
     }
 
     /// Sends a packet to an On profile, fixing its source address if the OS
@@ -342,7 +347,8 @@ impl Engine {
             return Some(p);
         }
         let mut best: Option<(&Profile, u8)> = None;
-        for p in on() {
+        // A device made Qualified gave its address up, also to nobody.
+        for p in on().filter(|p| !p.owns_qualified(ip)) {
             for prefix in p.net.prefixes.iter().filter(|pre| pre.contains(ip)) {
                 if best.map_or(true, |(_, len)| prefix.prefix_len() > len) {
                     best = Some((p, prefix.prefix_len()));
