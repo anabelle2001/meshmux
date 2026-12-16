@@ -200,8 +200,8 @@ pkgs.testers.runNixOSTest {
         wait_seen_as(VIA_GATEWAY)
         client.wait_until_succeeds("ping -c1 -W5 gateway.netbird.test", timeout=30)
 
-    with subtest("a command for nobody in particular changes nothing"):
-        client.succeed("MESHMUX_SOCKET= MESHMUX_DIR=/tmp/other meshmux exit-node off")
+    with subtest("a command for another configuration leaves this one alone"):
+        client.succeed("MESHMUX_SOCKET=/tmp/nobody.sock MESHMUX_DIR=/tmp/other meshmux exit-node off")
         assert seen_as() == VIA_GATEWAY
 
     with subtest("down and up"):

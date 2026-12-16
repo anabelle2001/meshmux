@@ -19,8 +19,8 @@ android {
         applicationId = "dev.meshmux"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.3.2"
+        versionCode = 10
+        versionName = "0.3.3"
         // -Pabi=arm64-v8a makes a smaller APK for one kind of device.
         (project.findProperty("abi") as String?)?.let { ndk.abiFilters += it }
     }
