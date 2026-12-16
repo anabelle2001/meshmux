@@ -59,6 +59,12 @@ client that manages every interface (dhcpcd) has to be told to leave
 
 For an exit node, run it as its own user: everything that user sends bypasses
 the tunnel. Strict reverse-path filtering has to be off (`rp_filter` 2 or 0).
+meshmux uses the rule priorities 5180 to 5182 and the routing table 5252. If it
+crashes, they keep internet traffic blocked until it runs again;
+`sudo meshmux exit-node off` removes them.
+
+Where a command takes a profile, give its name or label, or `work.netbird6` /
+`work.tailscale6` if two share one.
 
 ## Without root
 

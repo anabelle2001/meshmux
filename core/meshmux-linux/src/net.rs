@@ -71,7 +71,7 @@ impl Interface {
     /// back may still be there. Leave them, because it will be captured again.
     pub fn new(name: &str, keep_captured: bool) -> Self {
         if !keep_captured {
-            release_internet();
+            release_internet(Some(name));
         }
         Self { name: name.to_owned(), addresses: HashSet::new(), routes: HashSet::new(), captures_internet: false }
     }
@@ -110,7 +110,7 @@ impl Interface {
             self.captures_internet = true;
             errors.extend(capture_internet(ifname).into_iter().map(|e| format!("{INTERNET_PROBLEM}: {e}")));
         } else if self.captures_internet {
-            release_internet();
+            release_internet(Some(ifname));
             self.captures_internet = false;
         }
         errors
@@ -119,7 +119,7 @@ impl Interface {
 
 impl Drop for Interface {
     fn drop(&mut self) {
-        release_internet();
+        release_internet(Some(&self.name));
     }
 }
 
@@ -150,6 +150,8 @@ pub const INTERNET_PROBLEM: &str = "exit node";
 /// before Tailscale's own (5210 to 5270), in case that runs as well, and
 /// before the main table's (32766).
 const TABLE: &str = "5252";
+/// The route that is used when there is no tunnel.
+const BLOCK: [&str; 4] = ["unreachable", "default", "metric", "9999"];
 const PREF_OWN: &str = "5180";
 const PREF_SPECIFIC: &str = "5181";
 const PREF_CAPTURE: &str = "5182";
@@ -171,7 +173,7 @@ fn capture_internet(ifname: &str) -> Vec<String> {
         // The first one takes over when the other is gone, because the
         // interface is down or we crashed: better no internet than the wrong
         // way out. A clean exit removes both.
-        for route in [&["unreachable", "default", "metric", "9999"][..], &["default", "dev", ifname]] {
+        for route in [&BLOCK[..], &["default", "dev", ifname]] {
             errors.extend(ip(&[&[family, "route", "replace"], route, &["table", TABLE]].concat()).err());
         }
         let present = match ip_output(&[family, "rule", "show"]) {
@@ -221,7 +223,7 @@ fn families() -> impl Iterator<Item = &'static str> {
 }
 
 /// Undoes [`capture_internet`]. Harmless if nothing is set up.
-pub fn release_internet() {
+pub fn release_internet(ifname: Option<&str>) {
     for family in ["-4", "-6"] {
         let shown = ip_output(&[family, "rule", "show"]).unwrap_or_default();
         // Whoever left them may have run as another user.
@@ -229,10 +231,15 @@ pub fn release_internet() {
         let owners = words.windows(2).filter(|w| w[0] == "uidrange").map(|w| w[1]);
         for own in owners.chain(["0-0"]) {
             for (pref, rule) in rules(own).iter().rev().filter(|(pref, rule)| has_rule(&shown, pref, rule)) {
-                while ip(&[&[family, "rule", "del", "pref", pref], &rule[..]].concat()).is_ok() {}
+                let _ = ip(&[&[family, "rule", "del", "pref", pref], &rule[..]].concat());
             }
         }
-        let _ = ip(&[family, "route", "flush", "table", TABLE]);
+        // Only our own routes, in case somebody else uses the table. The one
+        // into the tunnel goes by itself when the device does.
+        let _ = ip(&[&[family, "route", "del"], &BLOCK[..], &["table", TABLE]].concat());
+        if let Some(ifname) = ifname {
+            let _ = ip(&[family, "route", "del", "default", "dev", ifname, "table", TABLE]);
+        }
     }
 }
 
@@ -407,8 +414,13 @@ mod tests {
         assert_eq!(interface.apply(&captured), [""; 0]);
         assert_eq!(way_to("1.1.1.1"), tunnel());
 
+        run("route add 10.9.9.0/24 dev lan0 table 5252");
+        run("-4 rule add pref 5182 fwmark 1 lookup 99");
         assert_eq!(interface.apply(&config("100.108.0.9", &overlay)), [""; 0]);
         assert_eq!(way_to("1.1.1.1"), lan());
+        assert_eq!(ip_output(&["route", "show", "table", TABLE]).unwrap().lines().count(), 1, "only somebody else's route");
+        run("route del 10.9.9.0/24 dev lan0 table 5252");
+        run("-4 rule del pref 5182 fwmark 1 lookup 99"); // it's still there
         interface.apply(&captured);
         drop(interface);
         drop(tun);

@@ -70,7 +70,17 @@ pub enum Request {
 
 /// Carries out everything that only changes the configuration. `status` is the
 /// running tunnel's, if there is one. Returns a message for the user.
+/// If it can't be saved, nothing changes.
 pub fn apply(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Result<String, String> {
+    let before = store.config.clone();
+    let result = change(store, status, req);
+    if result.is_err() {
+        store.config = before;
+    }
+    result
+}
+
+fn change(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Result<String, String> {
     let message = match req {
         Request::Status | Request::Ping | Request::Login { .. } | Request::Logout { .. } => return Err("meshmux isn't running".into()),
         Request::Enable { on } => {
@@ -78,7 +88,7 @@ pub fn apply(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) ->
             if *on { "meshmux is on" } else { "meshmux is off" }.to_string()
         }
         Request::Mode { profile, mode } => {
-            let i = index(store, profile)?;
+            let i = store.find(profile)?;
             let p = &mut store.config.profiles[i];
             p.mode = *mode;
             format!("{} is now {mode:?}", p.name)
@@ -88,7 +98,7 @@ pub fn apply(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) ->
             format!("added {} ({:?}, label {}); it is Off until you set a mode", p.name, p.kind, p.label)
         }
         Request::Remove { profile } => {
-            let i = index(store, profile)?;
+            let i = store.find(profile)?;
             let p = store.config.profiles.remove(i);
             if store.config.exit_node.as_ref().is_some_and(|e| e.profile == p.id) {
                 store.config.exit_node = None;
@@ -106,7 +116,7 @@ pub fn apply(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) ->
             format!("the exit node is now {label}")
         }
         Request::Device { profile, device, choice } => {
-            let i = index(store, profile)?;
+            let i = store.find(profile)?;
             // Accept the short name if the tunnel is up to look it up.
             let p = &mut store.config.profiles[i];
             let id = status
@@ -128,12 +138,8 @@ pub fn apply(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) ->
     Ok(message)
 }
 
-pub fn index(store: &Store, profile: &str) -> Result<usize, String> {
-    store.find(profile).ok_or_else(|| format!("no profile {profile:?}"))
-}
-
 fn find_exit_node(store: &Store, status: &DaemonStatus, profile: Option<&str>, node: &str) -> Result<(ExitChoice, String), String> {
-    let only = profile.map(|p| index(store, p).map(|i| &store.config.profiles[i].id)).transpose()?;
+    let only = profile.map(|p| store.find(p).map(|i| &store.config.profiles[i].id)).transpose()?;
     let mut found = Vec::new();
     for p in store.config.profiles.iter().filter(|p| only.map_or(true, |id| *id == p.id)) {
         let offered = status.by_id(&p.id).map_or(&[][..], |s| &s.status.exit_nodes);
@@ -307,6 +313,27 @@ mod tests {
         assert!(Store::open(&s.dir).unwrap().config.exit_node.is_some());
         apply(&mut s, None, &Request::Remove { profile: "home".into() }).unwrap();
         assert!(s.config.exit_node.is_none());
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_does_not_happen() {
+        let mut s = store("unsaved");
+        std::fs::remove_dir_all(&s.dir).unwrap();
+        std::fs::write(&s.dir, "in the way").unwrap();
+        assert!(apply(&mut s, None, &Request::Remove { profile: "work".into() }).is_err());
+        assert!(apply(&mut s, None, &Request::Enable { on: false }).is_err());
+        assert!(s.config.enabled && s.config.profiles.len() == 2);
+        std::fs::remove_file(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn ambiguous_profiles_are_refused() {
+        let mut s = store("ambiguous");
+        s.add("Work".into(), Kind::Tailscale, "work".into(), json!({})).unwrap();
+        let remove = |p: &str| Request::Remove { profile: p.into() };
+        assert!(apply(&mut s, None, &remove("work")).unwrap_err().contains("work.netbird6, work.tailscale6"));
+        apply(&mut s, None, &remove("work.tailscale6")).unwrap();
+        assert_eq!(s.find("WORK"), Ok(0));
     }
 
     #[test]

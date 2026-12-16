@@ -343,7 +343,9 @@ fn the_internet_is_blocked_unless_the_exit_carries_it() {
     let captured = || c.vpn_config().routes.iter().any(|r| r.prefix_len() == 0);
     let exit = || s.status()["exit_node"].clone();
     c.set_exit_node(Some(ExitChoice { profile: "b".into(), node: "gw".into() })).unwrap();
-    assert!(!captured(), "no such profile yet");
+    assert!(captured(), "no such profile yet");
+    assert!(c.set_profiles(vec![spec("b", Mode::On, 0, json!({}))]).is_err());
+    assert!(captured(), "a bad profile list doesn't let traffic out either");
 
     let off = || vec![spec("b", Mode::Off, 2, json!({}))];
     c.set_profiles(off()).unwrap();

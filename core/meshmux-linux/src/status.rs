@@ -5,6 +5,8 @@ use meshmux::{Conflict, Kind, Mode};
 use meshmux_host::{Device, ExitStatus, ProfileStatus, State};
 use serde::{Deserialize, Serialize};
 
+use crate::config::select;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct DaemonStatus {
     /// The main switch.
@@ -12,6 +14,9 @@ pub struct DaemonStatus {
     pub profiles: Vec<Profile>,
     pub conflicts: Vec<Conflict>,
     pub exit_node: Option<Exit>,
+    /// What couldn't be set up on this machine. It is tried again.
+    #[serde(default)]
+    pub problems: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -34,12 +39,10 @@ pub struct Exit {
 }
 
 impl DaemonStatus {
-    /// Finds a profile by label, id or name.
-    pub fn find(&self, name: &str) -> Result<&Profile, String> {
-        self.profiles
-            .iter()
-            .find(|p| p.label == name || p.status.id == name || p.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("no profile {name:?}"))
+    /// The profile the user means.
+    pub fn find(&self, wanted: &str) -> Result<&Profile, String> {
+        let names = self.profiles.iter().map(|p| (p.status.id.as_str(), p.name.as_str(), p.label.as_str(), p.kind));
+        select(names, wanted).map(|i| &self.profiles[i])
     }
 
     pub fn by_id(&self, id: &str) -> Option<&Profile> {

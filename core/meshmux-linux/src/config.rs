@@ -30,7 +30,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Config {
     /// Per-install /48; never changes, or every Qualified address would.
     pub ula_prefix: String,
@@ -42,6 +42,29 @@ pub struct Config {
     pub enabled: bool,
     #[serde(default)]
     pub exit_node: Option<ExitChoice>,
+}
+
+/// Finds the profile called `wanted` among (id, name, label, kind): by its id,
+/// its zone (`work.netbird6`), or its name or label if only one has that.
+pub fn select<'a>(profiles: impl Iterator<Item = (&'a str, &'a str, &'a str, Kind)>, wanted: &str) -> Result<usize, String> {
+    let mut matching = Vec::new();
+    for (i, (id, name, label, kind)) in profiles.enumerate() {
+        let zone = format!("{label}.{}", kind.qualified_suffix());
+        if id == wanted || zone == wanted {
+            return Ok(i);
+        }
+        if label == wanted || name.eq_ignore_ascii_case(wanted) {
+            matching.push((i, zone));
+        }
+    }
+    match &matching[..] {
+        [] => Err(format!("no profile {wanted:?}")),
+        [(i, _)] => Ok(*i),
+        several => {
+            let zones: Vec<&str> = several.iter().map(|(_, zone)| zone.as_str()).collect();
+            Err(format!("several profiles are called {wanted:?}; use one of {}", zones.join(", ")))
+        }
+    }
 }
 
 pub struct Store {
@@ -113,14 +136,15 @@ impl Store {
         Ok(self.config.profiles.last().unwrap())
     }
 
-    pub fn find(&self, label: &str) -> Option<usize> {
-        self.config.profiles.iter().position(|p| p.label == label || p.id == label || p.name.eq_ignore_ascii_case(label))
+    /// The position of the profile the user means.
+    pub fn find(&self, wanted: &str) -> Result<usize, String> {
+        select(self.config.profiles.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.label.as_str(), p.kind)), wanted)
     }
 
     /// Whether internet traffic should go through an exit node.
     pub fn uses_exit_node(&self) -> bool {
-        let on = |id: &str| self.config.profiles.iter().any(|p| p.id == id && p.mode != Mode::Off);
-        self.config.enabled && self.config.exit_node.as_ref().is_some_and(|e| on(&e.profile))
+        let off = |id: &str| self.config.profiles.iter().any(|p| p.id == id && p.mode == Mode::Off);
+        self.config.enabled && self.config.exit_node.as_ref().is_some_and(|e| !off(&e.profile))
     }
 
     pub fn specs(&self) -> Vec<ProfileSpec> {

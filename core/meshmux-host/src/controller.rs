@@ -81,7 +81,8 @@ impl Inner {
     /// choice, or it waits for a login, whose page the browser must reach.
     fn internet_policy(&self) -> InternetPolicy {
         let Some(exit) = &self.exit else { return InternetPolicy::Split };
-        let wanted = self.specs.get(&exit.profile).is_some_and(|s| s.mode != Mode::Off);
+        // A profile we don't know (yet) is no reason to let traffic out.
+        let wanted = self.specs.get(&exit.profile).map_or(true, |s| s.mode != Mode::Off);
         let needs_login = self.status.get(&exit.profile).is_some_and(|s| s.state == State::NeedsLogin);
         if wanted && !needs_login {
             InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() }

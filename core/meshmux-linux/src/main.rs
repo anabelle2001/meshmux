@@ -175,7 +175,7 @@ fn run(cli: Cli) -> Result<(), String> {
             None => {
                 let mut store = config::Store::open(&dir)?;
                 let gone = match &req {
-                    Request::Remove { profile } => store.find(profile).map(|i| store.config.profiles[i].id.clone()),
+                    Request::Remove { profile } => store.find(profile).ok().map(|i| store.config.profiles[i].id.clone()),
                     _ => None,
                 };
                 let msg = control::apply(&mut store, None, &req)?;
@@ -184,7 +184,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     println!("The device stays registered with the network until you delete it there.");
                 }
                 if matches!(req, Request::ExitNode { node: None, .. } | Request::Enable { on: false }) {
-                    net::release_internet(); // in case a crash left it blocked; needs root
+                    net::release_internet(None); // in case a crash left it blocked; needs root
                 }
                 format!("{msg}\n(meshmux isn't running; this applies when it starts)")
             }

@@ -69,7 +69,7 @@ pub fn status(status: &DaemonStatus) {
     println!("meshmux is {}", if status.enabled { "on" } else { "off" });
     println!("exit node: {}\n", exit_summary(status));
     profiles(status);
-    let mut notes = Vec::new();
+    let mut notes = status.problems.clone();
     for p in &status.profiles {
         let name = &p.name;
         if let Some(url) = &p.status.login_url {

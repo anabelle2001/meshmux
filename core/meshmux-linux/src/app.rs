@@ -180,7 +180,7 @@ impl App {
         while let Some((req, reply)) = self.server.next() {
             if let Request::Logout { profile } = &req {
                 // Talks to the network's servers, so don't hold up the loop.
-                let id = control::index(&self.store, profile).map(|i| self.store.config.profiles[i].id.clone());
+                let id = self.store.find(profile).map(|i| self.store.config.profiles[i].id.clone());
                 let (controller, name) = (self.controller.clone(), profile.clone());
                 std::thread::spawn(move || {
                     let done = id.and_then(|id| controller.sign_out(&id).recv().unwrap_or(Ok(())));
@@ -241,11 +241,11 @@ impl App {
             return Ok(json!("ok"));
         }
         if let Request::Login { profile } = req {
-            let id = self.store.config.profiles[control::index(&self.store, profile)?].id.clone();
+            let id = self.store.config.profiles[self.store.find(profile)?].id.clone();
             return self.controller.login(&id).map(|_| json!("getting a login page"));
         }
         let removed = match req {
-            Request::Remove { profile } => Some(self.store.config.profiles[control::index(&self.store, profile)?].id.clone()),
+            Request::Remove { profile } => Some(self.store.config.profiles[self.store.find(profile)?].id.clone()),
             _ => None,
         };
         let status = self.status();
@@ -298,7 +298,9 @@ impl App {
         }
         self.store.config.profiles.swap(index, to as usize);
         if let Err(e) = self.store.save() {
+            self.store.config.profiles.swap(index, to as usize);
             self.note(e);
+            return index;
         }
         self.apply_profiles();
         to as usize
@@ -318,6 +320,7 @@ impl App {
             enabled: self.store.config.enabled,
             profiles: profiles.collect(),
             conflicts: core.conflicts,
+            problems: self.problems.clone(),
             exit_node: core.exit_node.map(|status| Exit { status, problem: self.internet_problem().cloned() }),
         }
     }
