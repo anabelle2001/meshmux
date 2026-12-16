@@ -234,7 +234,8 @@ pub fn build_udp6(src: Ipv6Addr, sport: u16, dst: Ipv6Addr, dport: u16, payload:
     p
 }
 
-/// Checks a transport checksum. Used by tests.
+/// Checks a transport checksum.
+#[cfg(test)]
 pub fn l4_checksum_ok(packet: &[u8]) -> bool {
     let Some(info) = parse(packet) else { return false };
     let end = match info.src {

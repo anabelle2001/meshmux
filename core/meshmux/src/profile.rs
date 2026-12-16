@@ -160,9 +160,12 @@ impl NetworkState {
     /// A peer's name inside the zone: `laptop` for `laptop.netbird.cloud`.
     pub fn short_name<'a>(&self, peer: &'a Peer) -> &'a str {
         let name = peer.name.trim_end_matches('.');
-        if let Some(domain) = &self.domain {
-            if let Some(host) = name.strip_suffix(domain.as_str()).and_then(|h| h.strip_suffix('.')) {
-                return host;
+        if let Some(domain) = self.domain.as_deref().map(|d| d.trim_matches('.')) {
+            let split = name.len().checked_sub(domain.len() + 1).and_then(|at| name.split_at_checked(at));
+            if let Some((host, zone)) = split {
+                if zone.strip_prefix('.').is_some_and(|z| z.eq_ignore_ascii_case(domain)) {
+                    return host;
+                }
             }
         }
         name.split('.').next().unwrap_or(name)
@@ -189,6 +192,9 @@ mod tests {
         assert_eq!(net.short_name(&peer), "laptop");
         let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None, online: None, relayed: None };
         assert_eq!(net.short_name(&other), "nas");
+        let net = NetworkState { domain: Some("Office.Example.".into()), ..Default::default() };
+        let nested = Peer { name: "a.b.office.example".into(), ..other };
+        assert_eq!(net.short_name(&nested), "a.b");
     }
 
     #[test]

@@ -17,9 +17,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, Weak};
 
-use meshmux::engine::MIN_MTU;
 use meshmux::runtime::Runtime;
-use meshmux::{AddressPlan, Conflict, Engine, InternetPolicy, Kind, Mode, NetworkState, VpnConfig};
+use meshmux::{AddressPlan, Conflict, Engine, InternetPolicy, Kind, Mode, NetworkState, VpnConfig, MIN_MTU};
 use meshmux_go::EventSink;
 use serde::Deserialize;
 use serde_json::{json, Value};

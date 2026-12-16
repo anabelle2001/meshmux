@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -87,8 +87,8 @@ pub struct Runtime {
     backends: RwLock<HashMap<String, Arc<dyn Backend>>>,
     tun: RwLock<Option<Tun>>,
     upstream_dns: RwLock<Vec<SocketAddr>>,
-    /// Counts the threads asking upstream servers.
-    asking: Arc<()>,
+    /// How many threads are asking upstream servers.
+    asking: AtomicUsize,
 }
 
 impl Runtime {
@@ -103,7 +103,7 @@ impl Runtime {
             backends: RwLock::default(),
             tun: RwLock::default(),
             upstream_dns: RwLock::default(),
-            asking: Arc::default(),
+            asking: AtomicUsize::new(0),
         })
     }
 
@@ -257,23 +257,26 @@ impl Runtime {
     }
 
     fn ask_upstream_servers(self: &Arc<Self>, query: Vec<u8>, client: SocketAddrV6) {
-        // Each running thread holds a clone.
-        if Arc::strong_count(&self.asking) > MAX_FORWARDED {
+        if self.asking.fetch_add(1, Ordering::Relaxed) >= MAX_FORWARDED {
+            self.asking.fetch_sub(1, Ordering::Relaxed);
             return self.dns_failed("too many lookups at once");
         }
-        let asking = self.asking.clone();
         let servers = self.upstream_dns.read().unwrap().clone();
         let rt = Arc::downgrade(self);
-        let _ = thread::Builder::new().name("meshmux-dns".into()).spawn(move || {
+        let started = thread::Builder::new().name("meshmux-dns".into()).spawn(move || {
             let reply = ask_servers(&query, &servers, Instant::now() + DNS_TIMEOUT);
             if let Some(rt) = rt.upgrade() {
+                rt.asking.fetch_sub(1, Ordering::Relaxed);
                 match reply {
                     Ok(reply) => rt.reply_dns(client, &reply),
                     Err(problem) => rt.dns_failed(&problem),
                 }
             }
-            drop(asking);
         });
+        if let Err(e) = started {
+            self.asking.fetch_sub(1, Ordering::Relaxed);
+            self.dns_failed(&format!("starting a thread: {e}"));
+        }
     }
 }
 

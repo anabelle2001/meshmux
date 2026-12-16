@@ -130,7 +130,8 @@ pub fn build_response(msg: &[u8], query: &Query, answer: &Answer, ttl: u32) -> V
     out
 }
 
-/// Builds a query. Used by tests and by hosts that want to probe the resolver.
+/// Builds a query.
+#[cfg(test)]
 pub fn build_query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&id.to_be_bytes());
@@ -148,6 +149,7 @@ pub fn build_query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
 
 /// Reads the rcode and the A/AAAA answers of a response made by
 /// [`build_response`] (it expects one question and compressed names).
+#[cfg(test)]
 pub fn parse_answers(msg: &[u8]) -> Option<(u16, Vec<IpAddr>)> {
     if msg.len() < HEADER {
         return None;
@@ -172,6 +174,7 @@ pub fn parse_answers(msg: &[u8]) -> Option<(u16, Vec<IpAddr>)> {
     Some((rcode, addrs))
 }
 
+#[cfg(test)]
 fn parse_question_end(msg: &[u8]) -> Option<usize> {
     let mut i = HEADER;
     loop {

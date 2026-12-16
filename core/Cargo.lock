@@ -439,7 +439,6 @@ version = "0.1.0"
 dependencies = [
  "jni",
  "libc",
- "meshmux",
  "meshmux-host",
  "serde",
  "serde_json",

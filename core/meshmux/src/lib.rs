@@ -30,16 +30,16 @@
 //!   TUN file descriptor, and [`runtime::Backend`] trait objects.
 
 pub mod addr;
-pub mod dns;
+mod dns;
 pub mod engine;
-pub mod packet;
+mod packet;
 pub mod ping;
 pub mod profile;
 #[cfg(feature = "runtime")]
 pub mod runtime;
-pub mod siit;
-pub mod snat;
+mod siit;
+mod snat;
 
 pub use addr::{AddressPlan, Prefix};
-pub use engine::{Action, Collision, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, InternetPolicy, VpnConfig};
+pub use engine::{Action, Collision, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, InternetPolicy, VpnConfig, MIN_MTU};
 pub use profile::{Account, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};

@@ -134,11 +134,21 @@ fn ports(pkt: &[u8], info: &IpInfo) -> Option<(u16, u16)> {
         PROTO_TCP | PROTO_UDP if l4.len() >= 4 => {
             Some((u16::from_be_bytes([l4[0], l4[1]]), u16::from_be_bytes([l4[2], l4[3]])))
         }
-        PROTO_ICMP | PROTO_ICMPV6 if l4.len() >= 8 => {
+        PROTO_ICMP | PROTO_ICMPV6 if l4.len() >= 8 && is_echo(info.proto, l4[0]) => {
             let id = u16::from_be_bytes([l4[4], l4[5]]);
             Some((id, id))
         }
         _ => None,
+    }
+}
+
+/// Whether an ICMP message is an echo request or reply, the only ones with an
+/// identifier.
+fn is_echo(proto: u8, icmp_type: u8) -> bool {
+    if proto == PROTO_ICMP {
+        matches!(icmp_type, 0 | 8)
+    } else {
+        matches!(icmp_type, 128 | 129)
     }
 }
 
@@ -222,12 +232,9 @@ impl SourceNat {
         table.fragments.retain(|k, _| k.profile != profile);
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.table.lock().unwrap().flows.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -308,7 +315,7 @@ mod tests {
         assert!(nat.inbound("b", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4001)).is_none());
         assert!(nat.inbound("a", &udp_v4("100.108.0.2", 53, "100.108.0.9", 4000)).is_none());
         nat.forget("b");
-        assert!(nat.is_empty());
+        assert_eq!(nat.len(), 0);
     }
 
     #[test]
@@ -319,6 +326,9 @@ mod tests {
         let ping = ping_v4("100.108.0.1".parse().unwrap(), "100.108.0.2".parse().unwrap(), 8);
         let out = nat.outbound("b", &ping, own).unwrap();
         assert!(l4_checksum_ok(&out) && header_ok(&out));
+        let error = ping_v4("100.108.0.1".parse().unwrap(), "100.108.0.3".parse().unwrap(), 3);
+        assert!(nat.outbound("b", &error, own).is_some());
+        assert_eq!(nat.len(), 1, "an ICMP error is no flow");
         let reply = ping_v4("100.108.0.2".parse().unwrap(), "100.108.0.9".parse().unwrap(), 0);
         let back = nat.inbound("b", &reply).unwrap();
         assert_eq!(packet::parse(&back).unwrap().dst, "100.108.0.1".parse::<IpAddr>().unwrap());
