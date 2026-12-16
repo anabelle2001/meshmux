@@ -78,13 +78,14 @@ impl Inner {
     /// Where internet traffic should go. With an exit node chosen it is
     /// blocked whenever it can't go there, rather than quietly leaving another
     /// way. There are two exceptions: the profile is off, which is the user's
-    /// choice, or it waits for a login, whose page the browser must reach.
+    /// choice, or there is a login page, which the browser must reach. (Just
+    /// needing a login isn't enough: it may be about to use a key.)
     fn internet_policy(&self) -> InternetPolicy {
         let Some(exit) = &self.exit else { return InternetPolicy::Split };
         // A profile we don't know (yet) is no reason to let traffic out.
         let wanted = self.specs.get(&exit.profile).map_or(true, |s| s.mode != Mode::Off);
-        let needs_login = self.status.get(&exit.profile).is_some_and(|s| s.state == State::NeedsLogin);
-        if wanted && !needs_login {
+        let login_page = self.status.get(&exit.profile).is_some_and(|s| s.state == State::NeedsLogin && s.login_url.is_some());
+        if wanted && !login_page {
             InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() }
         } else {
             InternetPolicy::Split

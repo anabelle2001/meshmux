@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use meshmux::{Mode, MIN_MTU};
-use meshmux_host::{go_factory, Config as HostConfig, Controller, ExitChoice};
+use meshmux_host::{go_factory, Config as HostConfig, Controller, ExitChoice, SignOut};
 use serde_json::{json, Value};
 
 use crate::config::Store;
@@ -29,6 +29,8 @@ pub struct App {
     upstream: Upstream,
     /// The choice last given to the controller.
     exit_node: Option<ExitChoice>,
+    /// The sign-out of a profile that is being removed.
+    removing: Option<SignOut>,
     /// Recent notable events, newest last.
     pub log: VecDeque<String>,
     /// A page the user asked for, for the TUI to open.
@@ -55,7 +57,8 @@ impl App {
         upstream: Option<Vec<SocketAddr>>,
         socket: PathBuf,
     ) -> Result<Self, String> {
-        let server = Server::bind(socket)?;
+        let server = Server::bind(socket)?; // also makes sure we are the only one here
+        store.remove_orphans(&state_dir);
         let (tx, events) = channel();
         let tx = Mutex::new(tx);
         let controller = Controller::new(
@@ -89,6 +92,7 @@ impl App {
             dns_domains: Vec::new(),
             upstream,
             exit_node: None,
+            removing: None,
             log: VecDeque::new(),
             login_page: None,
         };
@@ -142,6 +146,17 @@ impl App {
     }
 
     fn apply_network(&mut self) {
+        match self.interface.reopen() {
+            Ok(None) => {}
+            Ok(Some(tun)) => {
+                self.note(format!("{} was deleted; made a new one", self.interface.name()));
+                self.dns_domains.clear();
+                if let Err(e) = self.controller.attach_tun(tun) {
+                    self.note(e.to_string());
+                }
+            }
+            Err(e) => self.note(format!("{} was deleted: {e}", self.interface.name())),
+        }
         let cfg = self.controller.vpn_config();
         let mut problems = self.interface.apply(&cfg);
         problems.extend(self.apply_dns(&cfg.dns_servers));
@@ -184,11 +199,24 @@ impl App {
                 let (controller, name) = (self.controller.clone(), profile.clone());
                 std::thread::spawn(move || {
                     let done = id.and_then(|id| controller.sign_out(&id).recv().unwrap_or(Ok(())));
-                    let _ = reply.send(done.map(|_| json!(format!("{name} is logged out"))));
+                    let _ = reply.send(match done {
+                        Ok(()) => Ok(json!(format!("{name} is logged out"))),
+                        Err(e) => Err(format!("{name} is logged out here, but {e}")),
+                    });
                 });
                 continue;
             }
-            let _ = reply.send(self.handle(&req));
+            let result = self.handle(&req);
+            match self.removing.take() {
+                None => drop(reply.send(result)),
+                Some(done) => drop(std::thread::spawn(move || {
+                    let left_over = done.recv().unwrap_or(Ok(())).err();
+                    reply.send(match (result, left_over) {
+                        (Ok(msg), Some(e)) => Ok(json!(format!("{}, but {e}", msg.as_str().unwrap_or("done")))),
+                        (result, _) => result,
+                    })
+                })),
+            }
         }
         if self.checked.elapsed() >= CHECK {
             self.update_upstream();
@@ -252,7 +280,7 @@ impl App {
         let msg = control::apply(&mut self.store, Some(&status), req)?;
         self.note(msg.clone());
         if let Some(id) = removed {
-            self.controller.forget(&id);
+            self.removing = Some(self.controller.forget(&id));
         }
         self.apply_profiles();
         self.apply_network();

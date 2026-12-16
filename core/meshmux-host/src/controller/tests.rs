@@ -355,6 +355,8 @@ fn the_internet_is_blocked_unless_the_exit_carries_it() {
     assert!(captured(), "held back from the start");
     assert_eq!((&exit()["active"], &exit()["blocked"]), (&json!(false), &json!(true)));
     s.state(0, "b", "needs_login");
+    assert!(captured(), "no page yet, maybe never: there could be a key");
+    s.event(0, "b", json!({ "type": "login_url", "url": "https://login" }));
     assert!(!captured(), "the browser has to reach the login page");
     assert_eq!(exit()["blocked"], false);
     s.state(0, "b", "needs_approval");

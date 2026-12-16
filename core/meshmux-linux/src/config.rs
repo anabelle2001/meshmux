@@ -136,6 +136,18 @@ impl Store {
         Ok(self.config.profiles.last().unwrap())
     }
 
+    /// Deletes the state of profiles that aren't there any more: somebody may
+    /// have stopped us in the middle of removing one, and it holds keys.
+    pub fn remove_orphans(&self, state_dir: &Path) {
+        let ours = |name: &str| name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()); // see `add`
+        for entry in fs::read_dir(state_dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if ours(&name) && !self.config.profiles.iter().any(|p| p.id == name) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
     /// The position of the profile the user means.
     pub fn find(&self, wanted: &str) -> Result<usize, String> {
         select(self.config.profiles.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.label.as_str(), p.kind)), wanted)

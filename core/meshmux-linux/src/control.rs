@@ -327,6 +327,19 @@ mod tests {
     }
 
     #[test]
+    fn state_without_a_profile_is_deleted() {
+        let s = store("orphans");
+        let dir = s.dir.join("profiles");
+        let keep = [s.config.profiles[0].id.as_str(), ".go-scratch", "something-else"];
+        for name in keep.iter().chain(&["0123456789abcdef"]) {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        s.remove_orphans(&dir);
+        assert!(keep.iter().all(|name| dir.join(name).exists()));
+        assert!(!dir.join("0123456789abcdef").exists());
+    }
+
+    #[test]
     fn ambiguous_profiles_are_refused() {
         let mut s = store("ambiguous");
         s.add("Work".into(), Kind::Tailscale, "work".into(), json!({})).unwrap();

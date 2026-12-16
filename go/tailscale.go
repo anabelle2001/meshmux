@@ -127,15 +127,6 @@ func (b *tsBackend) run(ctx context.Context, srv *tsnet.Server, done chan struct
 		i.setError(fmt.Errorf("tailscale local client: %w", err))
 		return
 	}
-	w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyPeerChanges)
-	if err != nil {
-		if ctx.Err() == nil {
-			i.setError(fmt.Errorf("tailscale watch: %w", err))
-		}
-		return
-	}
-	defer w.Close()
-
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -146,12 +137,33 @@ func (b *tsBackend) run(ctx context.Context, srv *tsnet.Server, done chan struct
 	defer wg.Wait()
 
 	for {
+		err := b.watch(ctx, lc)
+		if ctx.Err() != nil {
+			return
+		}
+		// The bus drops subscribers that fall behind, for one. The server goes
+		// on, and a new subscription starts with its current state.
+		i.logf("state updates ended, subscribing again: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// watch reports state changes until the subscription ends.
+func (b *tsBackend) watch(ctx context.Context, lc *local.Client) error {
+	i := b.inst
+	w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyPeerChanges)
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	for {
 		n, err := w.Next()
 		if err != nil {
-			if ctx.Err() == nil {
-				i.setError(fmt.Errorf("tailscale: %w", err))
-			}
-			return
+			return err
 		}
 		if n.ErrMessage != nil {
 			i.setError(errors.New(*n.ErrMessage))
@@ -339,15 +351,12 @@ func (b *tsBackend) logout() error {
 		}
 		tmp.Close()
 	}
-	if remoteErr != nil {
-		b.inst.logf("logout from control server failed, forgetting the node locally only: %v", remoteErr)
-	}
 	b.inst.setState("stopped")
 	err := os.Remove(filepath.Join(b.inst.cfg.StateDir, "tailscaled.state"))
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove tailscale state: %w", err)
 	}
-	return nil
+	return notDeregistered(remoteErr)
 }
 
 func tsLogout(srv *tsnet.Server) error {

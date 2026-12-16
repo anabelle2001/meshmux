@@ -190,6 +190,7 @@ pub fn fix_ipv4_header_checksum(header: &mut [u8]) {
 }
 
 /// Builds an IPv4 ICMP echo request.
+#[cfg(feature = "runtime")]
 pub fn build_ping4(src: Ipv4Addr, dst: Ipv4Addr, id: u16, seq: u16, payload: &[u8]) -> Vec<u8> {
     let mut p = vec![0u8; IPV4_HEADER + 8 + payload.len()];
     let len = p.len() as u16;

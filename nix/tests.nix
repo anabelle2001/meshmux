@@ -193,9 +193,16 @@ pkgs.testers.runNixOSTest {
             seen.add(client.execute(f"curl -s --max-time 1 {INTERNET}")[1].strip())
         assert DIRECT not in seen, seen
 
-    with subtest("removed rules come back"):
+    with subtest("removed rules come back, and so does the interface"):
         client.succeed("ip -4 rule del pref 5182")
         wait_seen_as(VIA_GATEWAY)
+        client.succeed("ip link del meshmux0")
+        wait_seen_as(VIA_GATEWAY)
+        client.wait_until_succeeds("ping -c1 -W5 gateway.netbird.test", timeout=30)
+
+    with subtest("a command for nobody in particular changes nothing"):
+        client.succeed("MESHMUX_SOCKET= MESHMUX_DIR=/tmp/other meshmux exit-node off")
+        assert seen_as() == VIA_GATEWAY
 
     with subtest("down and up"):
         client.succeed("meshmux down")

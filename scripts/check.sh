@@ -9,6 +9,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export MESHMUX_GO_LIB_DIR="$PWD/build/go/host" LD_LIBRARY_PATH="$PWD/build/go/host"
+lib=build/go/host/libmeshmux_go.so
+if [[ -n "$(find go patches -newer "$lib" -type f ! -name '*_test.go' ! -name '*.md' -print -quit)" ]]; then
+  echo "$lib is older than its sources: run scripts/build-go.sh host" >&2
+  exit 1
+fi
 (
   cd core
   cargo fmt --check

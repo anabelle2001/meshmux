@@ -97,8 +97,8 @@ int mmgo_login(uint64_t handle);
 int mmgo_set_exit_node(uint64_t handle, const char *id);
 
 /* Logs out (forgets the account) and stops. Deregisters from the
- * control/management server when it is reachable; the local identity in
- * state_dir is deleted either way, and that alone decides success (0). */
+ * control/management server; the local identity in state_dir is deleted even if
+ * that fails, but then the result is -1 and mmgo_last_error tells why. */
 int mmgo_logout(uint64_t handle);
 
 /* Error text of the most recent failed call (process-wide), or NULL. Free with mmgo_free_string. */

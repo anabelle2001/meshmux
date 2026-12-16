@@ -11,3 +11,7 @@ rust-version = "1.80"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# As in release builds, so that a panic has the same consequences.
+[profile.dev]
+panic = "abort"

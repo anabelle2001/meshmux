@@ -41,7 +41,7 @@ filled in by the core. An optional `overrides` object maps device ids (from
 `{ "profile": "a1", "node": "<id from exit_nodes>" }`, or null for none. Call it
 before `setProfiles` at the start, so nothing goes out directly in between. Until
 the network is connected, internet traffic is blocked. While the profile is off or
-needs a login, the choice is kept but has no effect.
+shows a login page, the choice is kept but has no effect.
 
 ## `login(handle, id)`
 

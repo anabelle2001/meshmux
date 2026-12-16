@@ -519,18 +519,17 @@ func (b *nbBackend) logout() error {
 	b.halt()
 	b.inst.setState("stopped")
 	cfgPath := b.cfgPath()
+	var remoteErr error
 	stored, err := readNetBirdConfig(cfgPath)
 	if err == nil && stored.PrivateKey != "" {
-		if err := nbDeregister(stored, b.inst.cfg.ManagementURL); err != nil {
-			b.inst.logf("logout from management failed, forgetting the peer locally only: %v", err)
-		}
+		remoteErr = nbDeregister(stored, b.inst.cfg.ManagementURL)
 	}
 	for _, f := range []string{cfgPath, filepath.Join(b.inst.cfg.StateDir, nbAccountFile)} {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove %s: %w", f, err)
 		}
 	}
-	return nil
+	return notDeregistered(remoteErr)
 }
 
 func nbDeregister(stored nbStoredConfig, fallbackURL string) error {

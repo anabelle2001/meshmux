@@ -204,6 +204,15 @@ func (i *instance) stop() error {
 	return err
 }
 
+// notDeregistered wraps the reason why a server still lists a device that has
+// forgotten its identity. nil stays nil.
+func notDeregistered(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("the network's server couldn't be told, so it still lists this device: %w", err)
+}
+
 func (i *instance) logout() error {
 	i.opMu.Lock()
 	defer i.opMu.Unlock()

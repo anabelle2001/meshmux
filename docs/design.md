@@ -179,7 +179,7 @@ While an exit node is chosen:
   before the network first connects, while it switches from another exit node,
   in an outage, while signing out. The client has to confirm that the chosen
   node is in effect. The one
-  exception is a profile that needs a login: its page has to be reachable.
+  exception is a profile with a login page, which has to be reachable.
 * On Linux this also holds if meshmux crashes: the rules stay, and lead nowhere
   until it runs again. (`sudo meshmux exit-node off` removes them.)
 * If Linux refuses the routing rules, that can't be enforced. `meshmux status`
