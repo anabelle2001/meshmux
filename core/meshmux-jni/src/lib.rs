@@ -4,6 +4,7 @@
 //! delivered to the Java listener from one dedicated thread, so Go and TUN
 //! threads never call into the JVM.
 
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -58,7 +59,6 @@ fn spawn_event_thread(vm: jni::JavaVM, listener: GlobalRef) -> Sender<String> {
 fn log_stderr() {
     use std::ffi::{c_char, c_int, CString};
     use std::io::{BufRead, BufReader};
-    use std::os::fd::FromRawFd;
     #[link(name = "log")]
     extern "C" {
         fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
@@ -160,6 +160,11 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_vpnConfig(mut env: JNIEnv, 
 
 #[no_mangle]
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_attachTun(mut env: JNIEnv, _: JClass, handle: jlong, fd: jint) {
+    if fd < 0 {
+        return throw(&mut env, "java/lang/IllegalArgumentException", "attachTun: bad descriptor");
+    }
+    // SAFETY: Java detached the descriptor, so it is ours alone.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     // SAFETY: as above.
     if let Err(e) = unsafe { instance(handle) }.controller.runtime.attach_tun(fd) {
         throw(&mut env, "java/lang/IllegalStateException", &format!("attachTun: {e}"));

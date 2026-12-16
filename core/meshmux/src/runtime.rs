@@ -6,11 +6,13 @@
 //! app itself from its own VPN (`VpnService.Builder.addDisallowedApplication`).
 
 use std::collections::HashMap;
-use std::io;
-use std::net::{SocketAddr, SocketAddrV6, UdpSocket};
-use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,26 +26,22 @@ pub trait Backend: Send + Sync {
     fn send(&self, packet: &[u8]);
 }
 
-const DNS_TIMEOUT: Duration = Duration::from_secs(3);
-const POLL_MS: i32 = 250;
+/// How long one upstream server may take, and all of them together. By then
+/// the application has asked again.
+const DNS_SERVER_TIMEOUT: Duration = Duration::from_secs(3);
+const DNS_TIMEOUT: Duration = Duration::from_secs(6);
+/// Queries being forwarded at the same time; more are dropped. Applications
+/// repeat theirs, so a burst only gets slower.
+const MAX_FORWARDED: usize = 128;
+/// The largest reply that fits a UDP packet.
+const MAX_REPLY: usize = 65_535 - 8;
 
+/// The TUN device, and the thread reading it.
 struct Tun {
-    fd: RawFd,
-    stop: AtomicBool,
-}
-
-impl Tun {
-    fn write(&self, pkt: &[u8]) {
-        // SAFETY: fd stays open until the Tun is dropped, and pkt is a valid buffer.
-        unsafe { libc::write(self.fd, pkt.as_ptr().cast(), pkt.len()) };
-    }
-}
-
-impl Drop for Tun {
-    fn drop(&mut self) {
-        // SAFETY: the Tun owns fd; nothing else closes it.
-        unsafe { libc::close(self.fd) };
-    }
+    device: Arc<File>,
+    /// Closing it, by dropping the `Tun`, wakes the thread so it ends. That
+    /// closes the device.
+    _running: UnixStream,
 }
 
 /// Hands a DNS query to the host, which must call [`Runtime::dns_answer`] with
@@ -87,8 +85,10 @@ pub struct Runtime {
     next_query: AtomicU64,
     engine: RwLock<Engine>,
     backends: RwLock<HashMap<String, Arc<dyn Backend>>>,
-    tun: RwLock<Option<Arc<Tun>>>,
+    tun: RwLock<Option<Tun>>,
     upstream_dns: RwLock<Vec<SocketAddr>>,
+    /// Counts the threads asking upstream servers.
+    asking: Arc<()>,
 }
 
 impl Runtime {
@@ -103,6 +103,7 @@ impl Runtime {
             backends: RwLock::default(),
             tun: RwLock::default(),
             upstream_dns: RwLock::default(),
+            asking: Arc::default(),
         })
     }
 
@@ -132,56 +133,35 @@ impl Runtime {
         *self.forwarder.write().unwrap() = f;
     }
 
-    /// Takes ownership of a TUN file descriptor and starts reading it. Any
-    /// previous TUN is stopped and closed.
-    pub fn attach_tun(self: &Arc<Self>, fd: RawFd) -> io::Result<()> {
-        // SAFETY: fcntl on a caller-provided descriptor; failure is reported.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+    /// Starts reading a TUN device. Any previous one is stopped and closed.
+    pub fn attach_tun(self: &Arc<Self>, fd: OwnedFd) -> io::Result<()> {
+        // SAFETY: fcntl on a descriptor we own; failure is reported.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        let tun = Arc::new(Tun { fd, stop: AtomicBool::new(false) });
-        if let Some(old) = self.tun.write().unwrap().replace(tun.clone()) {
-            old.stop.store(true, Ordering::Relaxed);
-        }
-        let rt = Arc::downgrade(self);
-        thread::Builder::new().name("meshmux-tun".into()).spawn(move || {
-            let mut buf = vec![0u8; 65535];
-            while !tun.stop.load(Ordering::Relaxed) {
-                let mut pfd = libc::pollfd { fd: tun.fd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one valid pollfd.
-                let ready = unsafe { libc::poll(&mut pfd, 1, POLL_MS) };
-                if ready <= 0 {
-                    continue;
-                }
-                if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-                    break;
-                }
-                // SAFETY: buf is writable for its whole length.
-                let n = unsafe { libc::read(tun.fd, buf.as_mut_ptr().cast(), buf.len()) };
-                if n <= 0 {
-                    continue;
-                }
-                let Some(rt) = rt.upgrade() else { break };
-                let pkt = &buf[..n as usize];
-                let action = rt.engine().handle_tun_packet(pkt);
-                rt.stats.tun_packets.fetch_add(1, Ordering::Relaxed);
-                if let Some(action) = action {
-                    if matches!(action, Action::ToTun(_)) {
-                        rt.stats.local.fetch_add(1, Ordering::Relaxed); // only DNS answers go straight back
-                    }
-                    rt.dispatch(action);
-                } else if packet::parse(pkt).is_some_and(|i| i.proto == PROTO_TCP && i.dst == rt.engine().plan().dns_server()) {
-                    rt.stats.dns_tcp.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        })?;
+        let device = Arc::new(File::from(fd));
+        let (running, stopped) = UnixStream::pair()?;
+        let (rt, reader) = (Arc::downgrade(self), device.clone());
+        thread::Builder::new().name("meshmux-tun".into()).spawn(move || read_tun(&rt, &reader, &stopped))?;
+        *self.tun.write().unwrap() = Some(Tun { device, _running: running });
         Ok(())
     }
 
     /// Stops reading and closes the TUN.
     pub fn detach_tun(&self) {
-        if let Some(old) = self.tun.write().unwrap().take() {
-            old.stop.store(true, Ordering::Relaxed);
+        *self.tun.write().unwrap() = None;
+    }
+
+    fn handle_tun_packet(self: &Arc<Self>, pkt: &[u8]) {
+        self.stats.tun_packets.fetch_add(1, Ordering::Relaxed);
+        let action = self.engine().handle_tun_packet(pkt);
+        if let Some(action) = action {
+            if matches!(action, Action::ToTun(_)) {
+                self.stats.local.fetch_add(1, Ordering::Relaxed); // only DNS answers go straight back
+            }
+            self.dispatch(action);
+        } else if packet::parse(pkt).is_some_and(|i| i.proto == PROTO_TCP && i.dst == self.engine().plan().dns_server()) {
+            self.stats.dns_tcp.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -213,7 +193,8 @@ impl Runtime {
 
     fn write_tun(&self, pkt: &[u8]) {
         if let Some(tun) = self.tun.read().unwrap().as_ref() {
-            tun.write(pkt);
+            // A full or closing device drops packets, like any network.
+            let _ = (&*tun.device).write(pkt);
         }
     }
 
@@ -239,9 +220,17 @@ impl Runtime {
         {
             let mut pending = self.pending.lock().unwrap();
             pending.retain(|_, p| p.since.elapsed() < PENDING_TIMEOUT);
+            if pending.len() >= MAX_FORWARDED {
+                return self.dns_failed("too many lookups at once");
+            }
             pending.insert(id, Pending { query: query.clone(), client, since: Instant::now() });
         }
         forwarder(id, &query);
+    }
+
+    fn dns_failed(&self, problem: &str) {
+        self.stats.failed.fetch_add(1, Ordering::Relaxed);
+        *self.stats.last_error.lock().unwrap() = Some(problem.to_owned());
     }
 
     /// Delivers the host's answer to a query given to the forwarder. `None`
@@ -249,7 +238,7 @@ impl Runtime {
     pub fn dns_answer(self: &Arc<Self>, id: u64, reply: Option<&[u8]>) {
         let Some(p) = self.pending.lock().unwrap().remove(&id) else { return };
         match reply {
-            Some(r) if r.len() >= 2 && p.query.len() >= 2 => {
+            Some(r) if (2..=MAX_REPLY).contains(&r.len()) && p.query.len() >= 2 => {
                 let mut r = r.to_vec();
                 r[..2].copy_from_slice(&p.query[..2]); // whoever asked again may have picked its own id
                 self.reply_dns(p.client, &r);
@@ -268,37 +257,78 @@ impl Runtime {
     }
 
     fn ask_upstream_servers(self: &Arc<Self>, query: Vec<u8>, client: SocketAddrV6) {
+        // Each running thread holds a clone.
+        if Arc::strong_count(&self.asking) > MAX_FORWARDED {
+            return self.dns_failed("too many lookups at once");
+        }
+        let asking = self.asking.clone();
         let servers = self.upstream_dns.read().unwrap().clone();
         let rt = Arc::downgrade(self);
         let _ = thread::Builder::new().name("meshmux-dns".into()).spawn(move || {
-            let mut problem = "no upstream servers".to_string();
-            for server in servers {
-                match ask_upstream(&query, server) {
-                    Ok(reply) => {
-                        if let Some(rt) = rt.upgrade() {
-                            rt.reply_dns(client, &reply);
-                        }
-                        return;
-                    }
-                    Err(e) => problem = format!("{server}: {e}"),
+            let reply = ask_servers(&query, &servers, Instant::now() + DNS_TIMEOUT);
+            if let Some(rt) = rt.upgrade() {
+                match reply {
+                    Ok(reply) => rt.reply_dns(client, &reply),
+                    Err(problem) => rt.dns_failed(&problem),
                 }
             }
-            if let Some(rt) = rt.upgrade() {
-                rt.stats.failed.fetch_add(1, Ordering::Relaxed);
-                *rt.stats.last_error.lock().unwrap() = Some(problem);
-            }
+            drop(asking);
         });
     }
 }
 
-fn ask_upstream(query: &[u8], server: SocketAddr) -> io::Result<Vec<u8>> {
-    let bind: SocketAddr = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse().unwrap();
-    let sock = UdpSocket::bind(bind)?;
-    sock.set_read_timeout(Some(DNS_TIMEOUT))?;
+/// Reads the TUN device until the other end of `stopped` closes, or the
+/// device or the runtime goes away.
+fn read_tun(rt: &Weak<Runtime>, mut device: &File, stopped: &UnixStream) {
+    let poll = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut fds = [poll(device.as_raw_fd()), poll(stopped.as_raw_fd())];
+    let mut buf = vec![0u8; 65535];
+    loop {
+        // SAFETY: fds is a valid array of two.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return;
+        }
+        if fds[1].revents != 0 || fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return;
+        }
+        match device.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => match rt.upgrade() {
+                Some(rt) => rt.handle_tun_packet(&buf[..n]),
+                None => return,
+            },
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn ask_servers(query: &[u8], servers: &[SocketAddr], deadline: Instant) -> Result<Vec<u8>, String> {
+    let mut problem = "no upstream servers".to_string();
+    for server in servers {
+        match ask_server(query, *server, deadline.min(Instant::now() + DNS_SERVER_TIMEOUT)) {
+            Ok(reply) => return Ok(reply),
+            Err(e) => problem = format!("{server}: {e}"),
+        }
+    }
+    Err(problem)
+}
+
+fn ask_server(query: &[u8], server: SocketAddr, deadline: Instant) -> io::Result<Vec<u8>> {
+    let any: IpAddr = if server.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let sock = UdpSocket::bind((any, 0))?;
     sock.connect(server)?;
     sock.send(query)?;
-    let mut buf = vec![0u8; 4096];
+    let mut buf = vec![0u8; MAX_REPLY];
     loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        sock.set_read_timeout(Some(left))?;
         let n = sock.recv(&mut buf)?;
         // Ignore stray datagrams that don't carry our query id.
         if n >= 2 && query.len() >= 2 && buf[..2] == query[..2] {
@@ -315,7 +345,7 @@ mod tests {
     use crate::dns::{build_query, parse_answers, TYPE_A};
     use crate::packet::{build_udp6, IPV6_HEADER};
     use crate::profile::{Kind, Mode, NetworkState, Peer, ProfileConfig};
-    use std::sync::Mutex;
+    use std::os::fd::FromRawFd;
 
     struct Recorder(Mutex<Vec<Vec<u8>>>);
     impl Backend for Recorder {
@@ -324,20 +354,23 @@ mod tests {
         }
     }
 
-    fn socketpair() -> (RawFd, RawFd) {
+    /// Stands in for the TUN device: whole packets go in and come out.
+    fn fake_tun(rt: &Arc<Runtime>) -> File {
         let mut fds = [0; 2];
-        // SAFETY: fds has room for two descriptors.
-        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, fds.as_mut_ptr()) }, 0);
-        (fds[0], fds[1])
+        // SAFETY: fds has room for two descriptors, which nobody else owns.
+        let (ours, theirs) = unsafe {
+            assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, fds.as_mut_ptr()), 0);
+            (OwnedFd::from_raw_fd(fds[0]), UnixStream::from_raw_fd(fds[1]))
+        };
+        theirs.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        rt.attach_tun(ours).unwrap();
+        File::from(OwnedFd::from(theirs))
     }
 
-    fn recv(fd: RawFd) -> Vec<u8> {
+    fn recv(mut tun: &File) -> Vec<u8> {
         let mut buf = vec![0u8; 2048];
-        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: valid pollfd and buffer.
-        assert_eq!(unsafe { libc::poll(&mut pfd, 1, 2000) }, 1, "timed out");
-        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-        buf.truncate(n as usize);
+        let n = tun.read(&mut buf).expect("timed out");
+        buf.truncate(n);
         buf
     }
 
@@ -348,8 +381,7 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
         rt.set_dns_forwarder(Some(Arc::new(move |id, q: &[u8]| log.lock().unwrap().push((id, q.to_vec())))));
-        let (ours, theirs) = socketpair();
-        rt.attach_tun(ours).unwrap();
+        let mut theirs = fake_tun(&rt);
         let query = build_query(0x1234, "example.com", TYPE_A);
         let client = "[fd00:1:2::1]:999".parse().unwrap();
 
@@ -359,7 +391,7 @@ mod tests {
         let mut reply = query.clone();
         reply[..2].copy_from_slice(&[0, 0]); // the host's resolver used its own id
         rt.dns_answer(id, Some(&reply));
-        assert_eq!(&recv(theirs)[IPV6_HEADER + 8..][..2], &[0x12, 0x34]);
+        assert_eq!(&recv(&theirs)[IPV6_HEADER + 8..][..2], &[0x12, 0x34]);
         rt.dns_answer(id, Some(&reply)); // a second answer is ignored
         assert_eq!(rt.stats.answered.load(Ordering::Relaxed), 1);
 
@@ -372,12 +404,11 @@ mod tests {
         let mut buf = [0; 512];
         let (n, from) = server.recv_from(&mut buf).unwrap();
         server.send_to(&buf[..n], from).unwrap();
-        assert_eq!(&recv(theirs)[IPV6_HEADER + 8..], &query[..]);
+        assert_eq!(&recv(&theirs)[IPV6_HEADER + 8..], &query[..]);
         rt.detach_tun();
-        unsafe { libc::close(theirs) };
+        assert_eq!(theirs.read(&mut [0; 8]).unwrap(), 0, "the device is closed at once");
     }
 
-    /// A socketpair stands in for the TUN device.
     #[test]
     fn end_to_end_over_a_fake_tun() {
         let plan = AddressPlan::new("fd00:1:2::".parse().unwrap()).unwrap();
@@ -404,24 +435,22 @@ mod tests {
         let rt = Runtime::new(engine);
         let backend = Arc::new(Recorder(Mutex::default()));
         rt.set_backend("nb", backend.clone());
-        let (ours, theirs) = socketpair();
-        rt.attach_tun(ours).unwrap();
+        let mut theirs = fake_tun(&rt);
 
         // A DNS query from the device gets a local answer.
         let q = build_udp6("fd00:1:2::1".parse().unwrap(), 999, plan.dns_server(), 53, &build_query(5, "laptop.netbird.cloud", TYPE_A));
-        // SAFETY: valid buffer.
-        unsafe { libc::write(theirs, q.as_ptr().cast(), q.len()) };
-        let reply = recv(theirs);
+        theirs.write_all(&q).unwrap();
+        let reply = recv(&theirs);
         assert_eq!(parse_answers(&reply[IPV6_HEADER + 8..]).unwrap().1, vec!["100.108.0.2".parse::<std::net::IpAddr>().unwrap()]);
 
         // A packet from the network reaches the device unchanged (On mode).
         let pkt = crate::siit::tests::ping_v4("100.108.0.2".parse().unwrap(), "100.108.0.1".parse().unwrap(), 0);
         rt.deliver_from_network("nb", &pkt);
-        assert_eq!(recv(theirs), pkt);
+        assert_eq!(recv(&theirs), pkt);
 
         // And the device's packet reaches the backend.
         let out = crate::siit::tests::ping_v4("100.108.0.1".parse().unwrap(), "100.108.0.2".parse().unwrap(), 8);
-        unsafe { libc::write(theirs, out.as_ptr().cast(), out.len()) };
+        theirs.write_all(&out).unwrap();
         for _ in 0..100 {
             if !backend.0.lock().unwrap().is_empty() {
                 break;
@@ -430,6 +459,35 @@ mod tests {
         }
         assert_eq!(backend.0.lock().unwrap().as_slice(), &[out]);
         rt.detach_tun();
-        unsafe { libc::close(theirs) };
+        assert_eq!(theirs.read(&mut [0; 8]).unwrap(), 0, "the device is closed at once");
+    }
+
+    #[test]
+    fn a_dropped_runtime_closes_its_tun() {
+        let plan = AddressPlan::new("fd00:1:2::".parse().unwrap()).unwrap();
+        let rt = Runtime::new(Engine::new(plan, 1280));
+        let mut theirs = fake_tun(&rt);
+        drop(rt);
+        assert_eq!(theirs.read(&mut [0; 8]).unwrap(), 0);
+    }
+
+    #[test]
+    fn silent_servers_cannot_hold_up_a_query_for_long() {
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = silent.local_addr().unwrap();
+        let noise = thread::spawn(move || {
+            // Wrong ids mustn't extend the wait.
+            let mut buf = [0; 64];
+            let (_, from) = silent.recv_from(&mut buf).unwrap();
+            for _ in 0..20 {
+                let _ = silent.send_to(&[9, 9], from);
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let start = Instant::now();
+        let query = build_query(1, "example.com", TYPE_A);
+        assert!(ask_servers(&query, &[server, server], start + Duration::from_millis(100)).is_err());
+        assert!(start.elapsed() < Duration::from_millis(350));
+        noise.join().unwrap();
     }
 }

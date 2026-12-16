@@ -21,7 +21,7 @@
 //!   profile can be made Qualified too ([`PeerOverride`]).
 //!
 //! One profile of either kind may also be the device's way out to the internet
-//! ([`Engine::set_exit`](engine::Engine::set_exit)).
+//! ([`InternetPolicy`]).
 //!
 //! The crate is layered so it can be reused outside the Android app:
 //!
@@ -41,5 +41,5 @@ pub mod siit;
 pub mod snat;
 
 pub use addr::{AddressPlan, Prefix};
-pub use engine::{Action, Collision, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, VpnConfig};
+pub use engine::{Action, Collision, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, InternetPolicy, VpnConfig};
 pub use profile::{Account, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};

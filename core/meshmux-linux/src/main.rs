@@ -66,7 +66,7 @@ enum Cmd {
     /// Add a profile (starts Off).
     Add {
         kind: KindArg,
-        /// DNS label used in Qualified names: <peer>.<label>.netbird6
+        /// DNS label used in Qualified names: `<peer>.<label>.netbird6`
         label: String,
         #[arg(long)]
         name: Option<String>,
@@ -99,7 +99,8 @@ enum Cmd {
     },
     /// Log in to a profile: prints the address to open and waits.
     Login { profile: String },
-    /// Forget a profile's account on this machine.
+    /// Log a profile out and forget its account on this machine. Unless it is
+    /// Off it starts over: it asks for a login, or joins again with its key.
     Logout { profile: String },
     /// List the devices on every network, or on one.
     Devices { profile: Option<String> },
@@ -177,6 +178,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let msg = control::apply(&mut store, None, &req)?;
                 if let Some(id) = gone {
                     let _ = std::fs::remove_dir_all(dir.join("profiles").join(id));
+                    println!("The device stays registered with the network until you delete it there.");
                 }
                 format!("{msg}\n(meshmux isn't running; this applies when it starts)")
             }
@@ -252,6 +254,9 @@ fn run(cli: Cli) -> Result<(), String> {
             change(Request::ExitNode { profile, node })?;
         }
         Cmd::Run { headless, ifname, upstream_dns, status_file } => {
+            // The clients keep keys in the state directory; let nobody else in.
+            // SAFETY: always succeeds, and no other thread runs yet.
+            unsafe { libc::umask(0o077) };
             if !headless {
                 // The Go clients log to stderr, which would scribble over the TUI.
                 std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

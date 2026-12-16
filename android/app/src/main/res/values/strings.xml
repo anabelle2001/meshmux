@@ -59,6 +59,7 @@
     <string name="exit_option_none">None</string>
     <string name="exit_via">%1$s \u00B7 %2$s</string>
     <string name="exit_waiting">%1$s \u00B7 %2$s\nNot connected, so internet traffic goes out directly</string>
+    <string name="exit_blocked">%1$s \u00B7 %2$s\nNot connected yet. Internet traffic is blocked until it is</string>
     <string name="exit_gone">%1$s \u00B7 %2$s\nNot available, so internet traffic is blocked</string>
     <string name="exit_no_options">None of your connected networks offers an exit node. One has to be set up in the network\'s admin panel first.</string>
     <string name="exit_use">Use as exit node</string>

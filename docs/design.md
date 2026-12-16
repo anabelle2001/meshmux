@@ -135,7 +135,7 @@ Requirements and trade-offs:
   **Needs verifying on real devices.**
 * The profile's own IPv6 overlay (NetBird's, Tailscale's `fd7a:...`) isn't
   exposed in this mode, nor are subnet routes or exit nodes yet.
-* IPv4 fragments, IPv6 extension headers and ICMP errors aren't translated
+* Fragments, IPv6 extension headers and ICMP errors aren't translated
   yet (dropped). Path-MTU discovery therefore relies on the clamped MSS.
 
 ## DNS
@@ -144,6 +144,8 @@ The tunnel's only DNS server is `<prefix>::53`, served by the core:
 
 1. `*.netbird6` / `*.tailscale6`: answered locally, never forwarded.
 2. Names in an On profile's zone that match a known peer: answered locally.
+   Any name in `ts.net` counts for Tailscale, because devices can be shared
+   from another tailnet. A device named like something outside is ignored.
 3. Everything else: forwarded to the underlying network's resolvers (the
    app sends them with `setUpstreamDns`), using sockets that bypass the
    tunnel because the app excludes itself from its own VPN.
@@ -158,7 +160,8 @@ Tailscale split-DNS routes to that network.
 
 ## Exit nodes
 
-One profile at most carries the traffic no profile claims (`Engine::set_exit`).
+What happens to traffic no profile claims is the `InternetPolicy`: `Split` (it
+doesn't enter the tunnel), `Block`, or `Exit` through one profile.
 It may be On or Qualified: internet traffic leaves with the profile's own
 address (source NAT as above) and is never translated. Which of the network's
 exit nodes is used is up to the Go client (`mmgo_set_exit_node`): Tailscale's
@@ -168,16 +171,18 @@ While an exit node is chosen:
 
 * Both `0.0.0.0/0` and `::/0` go into the tunnel, even if the exit only carries
   IPv4, so IPv6 can't slip past it.
-* If the exit node goes away, traffic is blocked, not sent directly. The one
+* Whenever the exit node can't be used, traffic is blocked, not sent directly:
+  before the network first connects, in an outage, while signing out. The one
   exception is a profile that needs a login: its page has to be reachable.
-  Until the profile has connected for the first time after a start, traffic
-  also goes out directly.
+* If Linux refuses the routing rules, that can't be enforced. `meshmux status`
+  says so, and it is tried again every 10 seconds.
 * DNS lookups the core forwards still go to the underlying network's resolvers.
   Whoever runs those sees which names are looked up.
 
 On Linux the default route goes in its own routing table, and the daemon's own
 traffic is exempted by user id (`net.rs`), which is why the NixOS module runs
-it as its own user. Run as root, all of root's traffic is exempt.
+it as its own user. Run as root, all of root's traffic is exempt. The rules are
+checked every 10 seconds, since other programs may remove them.
 
 ## Whether a device is online
 

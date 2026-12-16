@@ -290,7 +290,7 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         CoreStatus.Exit state = s == null ? null : s.exit;
         CoreStatus.ProfileStatus network = s == null ? null : s.get(x.profile);
         boolean offline = network != null && Boolean.FALSE.equals(network.exitOnline(x.node));
-        int text = state == null || !state.active ? R.string.exit_waiting
+        int text = state == null || !state.active ? (state != null && state.blocked ? R.string.exit_blocked : R.string.exit_waiting)
                 : !state.offered || offline ? R.string.exit_gone : R.string.exit_via;
         exitText.setText(getString(text, x.name, nameOf(x.profile)));
     }
@@ -338,8 +338,9 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
 
     private void updateBlocked() {
         CoreStatus s = repo.status().getValue();
-        boolean exitActive = s != null && s.exit != null && s.exit.active;
-        blocked = !exitActive && SystemVpn.blocksOtherTraffic();
+        // An exit node takes all traffic, whether or not it is connected yet.
+        boolean exit = s != null && s.exit != null && (s.exit.active || s.exit.blocked);
+        blocked = !exit && SystemVpn.blocksOtherTraffic();
         blockedBanner.setVisibility(blocked ? View.VISIBLE : View.GONE);
         blockedText.setText(repo.anyActive() ? R.string.blocked_text : R.string.blocked_text_off);
         if (!blocked && loginWhenUnblocked != null) {

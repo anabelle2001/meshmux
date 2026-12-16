@@ -13,6 +13,9 @@ use crate::snat::SourceNat;
 /// TTL of answers the resolver makes up itself.
 const DNS_TTL: u32 = 30;
 
+/// The smallest MTU that IPv6 allows.
+pub const MIN_MTU: u16 = 1280;
+
 /// Something the host must do with a packet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -87,6 +90,35 @@ pub enum ConfigError {
     ReservedSlot,
 }
 
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuplicateId(id) => write!(f, "two profiles have the id {id:?}"),
+            Self::DuplicateSlot(slot) => write!(f, "two profiles have the slot {slot}"),
+            Self::DuplicateLabel(label) => write!(f, "two profiles of the same kind have the label {label:?}"),
+            Self::InvalidLabel(label) => write!(f, "{label:?} isn't a valid label (lowercase letters, digits, '-')"),
+            Self::ReservedSlot => write!(f, "slot 0 is reserved"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// What happens to traffic that no profile claims, i.e. to the internet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum InternetPolicy {
+    /// It doesn't enter the tunnel and uses the device's normal connection.
+    #[default]
+    Split,
+    /// It enters the tunnel and is dropped.
+    Block,
+    /// It goes out through this profile's exit node, and is dropped while the
+    /// profile can't carry it. Which peer is the exit is up to the backend.
+    /// Works in Qualified mode too: only the overlay's own addresses are
+    /// translated.
+    Exit(String),
+}
+
 struct Profile {
     config: ProfileConfig,
     net: NetworkState,
@@ -116,6 +148,16 @@ impl Profile {
         self.net.peers.iter().filter(|p| self.config.mode == Mode::On && !self.is_qualified(p))
     }
 
+    /// Whether the network may say what `name` (lower case) means. A device
+    /// called `example.com` doesn't get to replace the real one.
+    fn may_name(&self, name: &str) -> bool {
+        let inside = |zone: &str| {
+            let zone = zone.trim_matches('.').to_ascii_lowercase();
+            !zone.is_empty() && name.strip_suffix(&zone).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        };
+        self.net.domain.as_deref().is_some_and(inside) || self.config.kind.shared_zones().iter().copied().any(inside)
+    }
+
     /// Whether an address is inside the overlay (not out on the internet).
     fn knows(&self, ip: IpAddr) -> bool {
         self.net.prefixes.iter().any(|p| p.contains(ip)) || self.net.peers.iter().any(|p| p.has_addr(ip))
@@ -141,13 +183,15 @@ pub struct Engine {
     /// records, so without this it breaks on IPv4-only networks.
     pub aaaa_hint_route: bool,
     snat: SourceNat,
-    /// The profile that carries everything no profile claims.
-    exit: Option<String>,
+    internet: InternetPolicy,
 }
 
 impl Engine {
+    /// `mtu` is the TUN device's; IPv6 needs at least [`MIN_MTU`], so a
+    /// smaller one is raised to that.
     pub fn new(plan: AddressPlan, mtu: u16) -> Self {
-        Self { plan, mtu, profiles: Vec::new(), aaaa_hint_route: true, snat: SourceNat::default(), exit: None }
+        let mtu = mtu.max(MIN_MTU);
+        Self { plan, mtu, profiles: Vec::new(), aaaa_hint_route: true, snat: SourceNat::default(), internet: InternetPolicy::Split }
     }
 
     pub fn plan(&self) -> &AddressPlan {
@@ -197,23 +241,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Sends internet traffic through this profile, or directly (`None`).
-    /// Which of its peers is the exit is up to the profile's backend. Takes
-    /// effect once the profile has an address, and works in Qualified mode
-    /// too: only the overlay's own addresses are translated.
-    pub fn set_exit(&mut self, profile: Option<String>) {
-        if self.exit != profile {
-            if let Some(old) = &self.exit {
+    pub fn set_internet_policy(&mut self, policy: InternetPolicy) {
+        if self.internet != policy {
+            if let InternetPolicy::Exit(old) = &self.internet {
                 self.snat.forget(old);
             }
-            self.exit = profile;
+            self.internet = policy;
         }
+    }
+
+    pub fn internet_policy(&self) -> &InternetPolicy {
+        &self.internet
     }
 
     /// The exit profile, if it is ready to carry traffic.
     fn exit_profile(&self) -> Option<&Profile> {
-        let id = self.exit.as_deref()?;
-        self.profiles.iter().find(|p| p.config.id == id && p.active() && (p.net.self_v4.is_some() || p.net.self_v6.is_some()))
+        let InternetPolicy::Exit(id) = &self.internet else { return None };
+        self.profiles.iter().find(|p| p.config.id == *id && p.active() && (p.net.self_v4.is_some() || p.net.self_v6.is_some()))
     }
 
     /// Whether internet traffic currently goes through an exit node.
@@ -282,7 +326,7 @@ impl Engine {
     pub fn handle_network_packet(&self, id: &str, pkt: &[u8]) -> Option<Action> {
         let p = self.profiles.iter().find(|p| p.config.id == id)?;
         let info = packet::parse(pkt)?;
-        let from_internet = self.exit.as_deref() == Some(id) && !p.knows(info.src);
+        let from_internet = matches!(&self.internet, InternetPolicy::Exit(e) if e == id) && !p.knows(info.src);
         let mut reply_to = None;
         let translate = match p.config.mode {
             Mode::Off => return None,
@@ -339,7 +383,7 @@ impl Engine {
                 return Some(Answer::Addrs(Vec::new()));
             }
             let Some(host) = name.strip_suffix(&format!(".{zone}")) else { continue };
-            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer) == host);
+            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer).eq_ignore_ascii_case(host));
             return Some(match peer.and_then(|peer| peer.v4) {
                 Some(v4) => Answer::Addrs(vec![IpAddr::V6(self.plan.synthesize(p.config.slot, v4))]),
                 None => Answer::NxDomain,
@@ -353,7 +397,7 @@ impl Engine {
 
     fn resolve_on(&self, name: &str) -> Option<Answer> {
         let named = |peer: &&Peer| peer.name.trim_end_matches('.').eq_ignore_ascii_case(name);
-        let on = || self.profiles.iter().filter(|p| p.config.mode == Mode::On);
+        let on = || self.profiles.iter().filter(|p| p.config.mode == Mode::On && p.may_name(name));
         if let Some(peer) = on().find_map(|p| p.native_peers().find(named)) {
             let addrs = peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)).collect();
             return Some(Answer::Addrs(addrs));
@@ -369,7 +413,7 @@ impl Engine {
 
     fn handle_dns(&self, pkt: &[u8], info: &packet::IpInfo) -> Option<Action> {
         let IpAddr::V6(client_ip) = info.src else { return None };
-        if info.proto != PROTO_UDP {
+        if info.proto != PROTO_UDP || info.fragment.is_some() {
             return None;
         }
         let udp = &pkt[info.payload_offset..];
@@ -381,7 +425,7 @@ impl Engine {
         let msg = &udp[8..udp_len];
         let client = SocketAddrV6::new(client_ip, client_port, 0, 0);
         let Some(query) = dns::parse_query(msg) else {
-            return Some(Action::ForwardDns { query: msg.to_vec(), client });
+            return dns::refuse(msg).map(|reply| Action::ToTun(self.dns_reply(client, &reply)));
         };
         match self.resolve(&query.name, query.qtype) {
             Some(answer) => {
@@ -452,8 +496,8 @@ impl Engine {
                 }
             }
         }
-        if exit.is_some() {
-            // Both families, even if the exit only carries IPv4: otherwise
+        if self.internet != InternetPolicy::Split {
+            // Also while the exit isn't ready: until then this blocks. Both families, even if the exit only carries IPv4: otherwise
             // IPv6 would quietly go around it.
             for any in [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(Ipv6Addr::UNSPECIFIED)] {
                 routes.push(Prefix::new(any, 0).expect("0 is a valid length"));
@@ -806,7 +850,7 @@ mod tests {
             assert_eq!(e.handle_tun_packet(&ping_v4(me, site, 8)), None);
             assert!(!e.vpn_config().routes.iter().any(|r| r.prefix_len() == 0));
 
-            e.set_exit(Some("a".into()));
+            e.set_internet_policy(InternetPolicy::Exit("a".into()));
             let (profile, info) = sent(&e, &ping_v4(me, site, 8)).unwrap();
             assert_eq!((profile.as_str(), info.src), ("a", "100.108.0.1".parse().unwrap()));
             let Some(Action::ToTun(back)) = e.handle_network_packet("a", &ping_v4(site, "100.108.0.1".parse().unwrap(), 0)) else { panic!() };
@@ -822,13 +866,51 @@ mod tests {
     }
 
     #[test]
-    fn exit_node_waits_for_its_network() {
+    fn the_internet_is_blocked_until_the_exit_is_ready() {
         let mut e = engine([Mode::Off, Mode::On, Mode::Off]);
-        e.set_exit(Some("a".into()));
-        assert!(!e.exit_active(), "profile is off");
-        e.set_exit(Some("b".into()));
+        let ping = ping_v4("192.168.1.5".parse().unwrap(), "93.184.216.34".parse().unwrap(), 8);
+        let captured = |e: &Engine| e.vpn_config().routes.iter().filter(|r| r.prefix_len() == 0).count() == 2;
+        assert!(!captured(&e));
+
+        e.set_internet_policy(InternetPolicy::Exit("a".into()));
+        assert!(!e.exit_active() && captured(&e), "profile is off");
+        assert_eq!(e.handle_tun_packet(&ping), None);
+        e.set_internet_policy(InternetPolicy::Exit("b".into()));
         assert!(e.exit_active());
+        assert!(e.handle_tun_packet(&ping).is_some());
         e.update_network("b", NetworkState::default());
-        assert!(!e.exit_active(), "no address yet");
+        assert!(!e.exit_active() && captured(&e), "no address yet");
+        assert_eq!(e.handle_tun_packet(&ping), None);
+
+        e.set_internet_policy(InternetPolicy::Block);
+        assert!(captured(&e));
+        assert_eq!(e.handle_tun_packet(&ping), None);
+    }
+
+    #[test]
+    fn a_network_only_names_its_own_zone() {
+        let mut e = engine([Mode::On, Mode::Off, Mode::On]);
+        let names = |domain: &str, peers: [&str; 2]| NetworkState {
+            self_v4: Some("100.108.0.1".parse().unwrap()),
+            domain: Some(domain.into()),
+            peers: peers.iter().map(|n| peer(n, "100.108.0.2")).collect(),
+            ..Default::default()
+        };
+        e.update_network("a", names("NetBird.cloud.", ["google.com", "evilnetbird.cloud"]));
+        e.update_network("c", names("tail1234.ts.net", ["shared.tail9.ts.net", "NAS.tail1234.ts.net"]));
+        assert!(matches!(ask(&e, "google.com", TYPE_A), Action::ForwardDns { .. }));
+        assert!(matches!(ask(&e, "evilnetbird.cloud", TYPE_A), Action::ForwardDns { .. }));
+        assert_eq!(answers(ask(&e, "shared.tail9.ts.net", TYPE_A)).1.len(), 1, "a device shared from another tailnet");
+        assert_eq!(answers(ask(&e, "nas.tail1234.ts.net", TYPE_A)).1.len(), 1);
+        assert_eq!(answers(ask(&e, "nas.home.tailscale6", TYPE_AAAA)).1.len(), 1, "whatever the case");
+    }
+
+    #[test]
+    fn unreadable_queries_are_not_forwarded() {
+        let e = engine([Mode::Qualified, Mode::Off, Mode::Off]);
+        let mut q = build_query(1, "laptop.work.netbird6", TYPE_AAAA);
+        q[5] = 2; // claims two questions
+        let pkt = packet::build_udp6("fd12:3456:789a::1".parse().unwrap(), 5353, e.plan().dns_server(), 53, &q);
+        assert!(matches!(e.handle_tun_packet(&pkt), Some(Action::ToTun(_))));
     }
 }

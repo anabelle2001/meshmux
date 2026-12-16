@@ -1,14 +1,16 @@
 //! Minimal DNS message handling: read a query, write an answer.
 //!
 //! Only what the resolver needs: one question, A/AAAA answers, NODATA and
-//! NXDOMAIN. Everything else is forwarded upstream untouched.
+//! NXDOMAIN. Other well-formed queries are forwarded upstream untouched.
 
 use std::net::IpAddr;
 
 pub const TYPE_A: u16 = 1;
 pub const TYPE_AAAA: u16 = 28;
 const CLASS_IN: u16 = 1;
+const RCODE_FORMERR: u8 = 1;
 const RCODE_NXDOMAIN: u16 = 3;
+const RCODE_NOTIMP: u8 = 4;
 const HEADER: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +72,21 @@ pub fn parse_query(msg: &[u8]) -> Option<Query> {
     })
 }
 
+/// The reply to a message [`parse_query`] doesn't understand, or `None` if it
+/// deserves none. Never forward such a message: it may ask for one of our names.
+pub fn refuse(msg: &[u8]) -> Option<Vec<u8>> {
+    if msg.len() < HEADER || msg[2] & 0x80 != 0 {
+        return None; // too short to answer, or itself an answer
+    }
+    let opcode = msg[2] & 0x78;
+    let rcode = if opcode == 0 { RCODE_FORMERR } else { RCODE_NOTIMP };
+    let mut out = vec![0; HEADER];
+    out[..2].copy_from_slice(&msg[..2]);
+    out[2] = 0x80 | opcode | (msg[2] & 0x01); // response, recursion desired as asked
+    out[3] = rcode;
+    Some(out)
+}
+
 /// Builds the reply to `query`, which was parsed from `msg`.
 pub fn build_response(msg: &[u8], query: &Query, answer: &Answer, ttl: u32) -> Vec<u8> {
     let (rcode, addrs): (u16, Vec<IpAddr>) = match answer {
@@ -129,8 +146,12 @@ pub fn build_query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
     out
 }
 
-/// Reads the rcode and the A/AAAA answers of a response. Used by tests.
+/// Reads the rcode and the A/AAAA answers of a response made by
+/// [`build_response`] (it expects one question and compressed names).
 pub fn parse_answers(msg: &[u8]) -> Option<(u16, Vec<IpAddr>)> {
+    if msg.len() < HEADER {
+        return None;
+    }
     let rcode = u16::from_be_bytes([msg[2], msg[3]]) & 0x0f;
     let ancount = usize::from(u16::from_be_bytes([msg[6], msg[7]]));
     let q = parse_question_end(msg)?;
@@ -197,5 +218,20 @@ mod tests {
         msg[2] |= 0x80;
         assert!(parse_query(&msg).is_none());
         assert!(parse_query(&[0; 5]).is_none());
+        assert!(refuse(&msg).is_none());
+        assert!(refuse(&[0; 5]).is_none());
+        assert!(parse_answers(&[0; 5]).is_none());
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_read() {
+        let mut two = build_query(0x1234, "a.b", TYPE_A);
+        two[5] = 2;
+        assert!(parse_query(&two).is_none());
+        let r = refuse(&two).unwrap();
+        assert_eq!((r.len(), &r[..2], r[2] & 0x80, r[3]), (HEADER, &[0x12, 0x34][..], 0x80, RCODE_FORMERR));
+        let mut notify = build_query(1, "a.b", TYPE_A);
+        notify[2] = 4 << 3;
+        assert_eq!(refuse(&notify).unwrap()[3], RCODE_NOTIMP);
     }
 }

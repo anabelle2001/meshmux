@@ -1,11 +1,12 @@
 //! Controlling a running `meshmux run` from other processes: one JSON request
 //! and one JSON reply per connection on a Unix socket.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -15,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::Store;
+
+/// Far more than any request needs.
+const MAX_REQUEST: u64 = 64 * 1024;
+const MAX_CONNECTIONS: usize = 32;
 
 /// Where the NixOS module (and any other system service) puts the socket.
 const SYSTEM_SOCKET: &str = "/run/meshmux/control.sock";
@@ -64,7 +69,7 @@ pub fn apply(store: &mut Store, status: Option<&Value>, req: &Request) -> Result
             if store.config.exit_node.as_ref().is_some_and(|e| e.profile == p.id) {
                 store.config.exit_node = None;
             }
-            format!("removed {} (the device stays registered with the network until you delete it there)", p.name)
+            format!("removed {}", p.name)
         }
         Request::ExitNode { node: None, .. } => {
             store.config.exit_node = None;
@@ -172,6 +177,7 @@ impl Server {
             return Err(format!("meshmux is already running ({})", path.display()));
         }
         let _ = std::fs::remove_file(&path); // left over from a crash
+        // `run` set a umask that keeps others out until the next line.
         let listener = UnixListener::bind(&path).map_err(fail)?;
         // Whoever can write here controls the machine's network: owner and group only.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).map_err(fail)?;
@@ -179,9 +185,16 @@ impl Server {
         thread::Builder::new()
             .name("meshmux-control".into())
             .spawn(move || {
+                let connections = Arc::new(());
                 for conn in listener.incoming().flatten() {
-                    let tx = tx.clone();
-                    thread::spawn(move || serve(conn, tx));
+                    if Arc::strong_count(&connections) > MAX_CONNECTIONS {
+                        continue; // hangs up
+                    }
+                    let (tx, connection) = (tx.clone(), connections.clone());
+                    thread::spawn(move || {
+                        serve(conn, tx);
+                        drop(connection);
+                    });
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -201,8 +214,9 @@ impl Drop for Server {
 
 fn serve(conn: UnixStream, tx: Sender<Pending>) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = conn.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
-    if BufReader::new(&conn).read_line(&mut line).is_err() {
+    if BufReader::new((&conn).take(MAX_REQUEST)).read_line(&mut line).is_err() {
         return;
     }
     let result = match serde_json::from_str(&line) {

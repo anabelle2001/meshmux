@@ -23,6 +23,15 @@ impl Kind {
             Kind::Tailscale => "tailscale6",
         }
     }
+
+    /// Zones that hold names of any account of this kind, next to each
+    /// network's own: a tailnet can contain devices shared from another.
+    pub(crate) fn shared_zones(self) -> &'static [&'static str] {
+        match self {
+            Kind::NetBird => &[],
+            Kind::Tailscale => &["ts.net", "beta.tailscale.net"],
+        }
+    }
 }
 
 /// How a profile is exposed to the device.

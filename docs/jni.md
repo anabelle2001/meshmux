@@ -28,6 +28,7 @@ Order matters: earlier profiles win conflicts between On profiles.
 ]
 ```
 
+`id` names the state directory, so only letters, digits, `-` and `_` are allowed.
 `slot` picks the profile's /64 for Qualified addresses. Assign it once when
 the profile is created and never reuse it. `backend` is passed to `mmgo_new`
 (see [`go/meshmux_go.h`](../go/meshmux_go.h)) with `kind` and `state_dir`
@@ -37,8 +38,10 @@ filled in by the core. An optional `overrides` object maps device ids (from
 
 ## `setExitNode(handle, json)`
 
-`{ "profile": "a1", "node": "<id from exit_nodes>" }`, or null for none. Kept
-while the profile is off or disconnected.
+`{ "profile": "a1", "node": "<id from exit_nodes>" }`, or null for none. Call it
+before `setProfiles` at the start, so nothing goes out directly in between. Until
+the network is connected, internet traffic is blocked. While the profile is off or
+needs a login, the choice is kept but has no effect.
 
 ## `login(handle, id)`
 
@@ -101,14 +104,14 @@ new one is attached it stops reading the old one and closes it.
                                  "override": null, "latency_ms": 12.3,
                                  "collisions": [ { "profile": "c3", "peer": "pc.netbird.cloud",
                                                    "addrs": [ "100.64.0.5" ], "other_wins": false } ] } ] } ],
-  "exit_node": { "profile": "a1", "node": "gw", "name": "gw", "active": true, "offered": true },
+  "exit_node": { "profile": "a1", "node": "gw", "name": "gw", "active": true, "blocked": false, "offered": true },
   "conflicts": [ { "winner": "b2", "loser": "c3", "reason": { "kind": "peer_addresses", "addrs": [ "100.64.0.5" ] } } ] }
 ```
 
 `dns`, `v4` and `v6` are what works from this device; `network_*` is what the
 device has inside its own network. `qualified_*` work in every mode but Off. `online` is null when the network can't
 tell. `exit_node` is null when none is chosen; `active` means internet traffic
-is being sent into that network.
+is being sent into that network, `blocked` that it is held back until it can be.
 
 `account` is null until connected, and its `name` is null or empty if the
 network doesn't say. `sso` is false when the device joined with a key.

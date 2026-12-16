@@ -5,11 +5,11 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
-use std::os::fd::RawFd;
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::Command;
 
-use meshmux::VpnConfig;
+use meshmux::{Prefix, VpnConfig};
 
 const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
 const IFF_TUN: libc::c_short = 0x0001;
@@ -23,7 +23,7 @@ struct IfReq {
 }
 
 /// Opens (creating if needed) the TUN interface `name`.
-pub fn open_tun(name: &str) -> io::Result<RawFd> {
+pub fn open_tun(name: &str) -> io::Result<OwnedFd> {
     if name.len() >= libc::IFNAMSIZ {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "interface name too long"));
     }
@@ -33,114 +33,189 @@ pub fn open_tun(name: &str) -> io::Result<RawFd> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: just opened, and nobody else has it.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut req = IfReq { name: [0; libc::IFNAMSIZ], flags: IFF_TUN | IFF_NO_PI, _pad: [0; 22] };
     req.name[..name.len()].copy_from_slice(name.as_bytes());
     // SAFETY: req is a properly laid out struct ifreq for TUNSETIFF.
-    if unsafe { libc::ioctl(fd, TUNSETIFF as _, &mut req) } < 0 {
-        let err = io::Error::last_os_error();
-        // SAFETY: fd is ours.
-        unsafe { libc::close(fd) };
-        return Err(err);
+    if unsafe { libc::ioctl(fd.as_raw_fd(), TUNSETIFF as _, &mut req) } < 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(fd)
 }
 
 fn ip(args: &[&str]) -> Result<(), String> {
+    ip_output(args).map(drop)
+}
+
+fn ip_output(args: &[&str]) -> Result<String, String> {
     let out = Command::new("ip").args(args).output().map_err(|e| format!("running ip: {e}"))?;
     if out.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(format!("ip {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
     }
 }
 
-/// Brings the interface in line with `cfg`, changing only what differs from
-/// `prev`. Returns the problems it hit (it keeps going after one).
-pub fn apply(ifname: &str, cfg: &VpnConfig, prev: Option<&VpnConfig>) -> Vec<String> {
-    let mut errors = Vec::new();
-    let mut check = |r: Result<(), String>| {
-        if let Err(e) = r {
-            errors.push(e);
-        }
-    };
-    check(ip(&["link", "set", "dev", ifname, "mtu", &cfg.mtu.to_string(), "up"]));
-
-    let fmt_addr = |a: &meshmux::InterfaceAddress| format!("{}/{}", a.addr, a.prefix_len);
-    let old_addrs: HashSet<String> = prev.map(|p| p.addresses.iter().map(fmt_addr).collect()).unwrap_or_default();
-    let new_addrs: HashSet<String> = cfg.addresses.iter().map(fmt_addr).collect();
-    for a in old_addrs.difference(&new_addrs) {
-        check(ip(&["addr", "del", a, "dev", ifname]));
-    }
-    for a in cfg.addresses.iter().filter(|a| !old_addrs.contains(&fmt_addr(a))) {
-        let s = fmt_addr(a);
-        let mut args = vec!["addr", "add", s.as_str(), "dev", ifname];
-        if a.addr.is_ipv6() {
-            args.push("nodad"); // otherwise the address is unusable for a second or two
-        }
-        check(ip(&args));
-    }
-
-    // Default routes (an exit node) go in their own table, see below.
-    let specific = |c: &VpnConfig| c.routes.iter().filter(|r| r.prefix_len() > 0).map(|r| r.to_string()).collect::<HashSet<_>>();
-    let old_routes = prev.map(specific).unwrap_or_default();
-    let new_routes = specific(cfg);
-    for r in old_routes.difference(&new_routes) {
-        check(ip(&["route", "del", r, "dev", ifname]));
-    }
-    for r in &new_routes {
-        check(ip(&["route", "replace", r, "dev", ifname]));
-    }
-
-    let exit = |c: &VpnConfig| c.routes.iter().any(|r| r.prefix_len() == 0);
-    match (prev.is_some_and(exit), exit(cfg)) {
-        (false, true) => exit_on(ifname).into_iter().for_each(|e| check(Err(e))),
-        (true, false) => exit_off(),
-        _ => {}
-    }
-    errors
+/// The interface as it was last set up, so that only changes are made and
+/// what failed is tried again.
+pub struct Interface {
+    name: String,
+    mtu: Option<u16>,
+    addresses: HashSet<String>,
+    routes: HashSet<String>,
+    captures_internet: bool,
 }
 
-/// Routing table and rule priorities for the exit node. The priorities come
+impl Interface {
+    pub fn new(name: &str) -> Self {
+        release_internet(); // rules left over from a crash
+        Self { name: name.to_owned(), mtu: None, addresses: HashSet::new(), routes: HashSet::new(), captures_internet: false }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Brings the interface in line with `cfg`. Returns the problems it hit;
+    /// it keeps going after one. Call again to retry.
+    pub fn apply(&mut self, cfg: &VpnConfig) -> Vec<String> {
+        let mut errors = Vec::new();
+        let ifname = self.name.as_str();
+        if self.mtu != Some(cfg.mtu) {
+            match ip(&["link", "set", "dev", ifname, "mtu", &cfg.mtu.to_string(), "up"]) {
+                Ok(()) => self.mtu = Some(cfg.mtu),
+                Err(e) => errors.push(e),
+            }
+        }
+
+        let addresses: HashSet<String> = cfg.addresses.iter().map(|a| format!("{}/{}", a.addr, a.prefix_len)).collect();
+        sync(&mut self.addresses, &addresses, &mut errors, |a, add| {
+            if !add {
+                return ip(&["addr", "del", a, "dev", ifname]);
+            }
+            let mut args = vec!["addr", "replace", a, "dev", ifname];
+            if a.contains(':') {
+                args.push("nodad"); // otherwise the address is unusable for a second or two
+            }
+            ip(&args)
+        });
+
+        // Default routes go in their own table, see below.
+        let (default, specific): (Vec<&Prefix>, Vec<&Prefix>) = cfg.routes.iter().partition(|r| r.prefix_len() == 0);
+        let routes = specific.into_iter().map(|r| r.to_string()).collect();
+        sync(&mut self.routes, &routes, &mut errors, |r, add| ip(&["route", if add { "replace" } else { "del" }, r, "dev", ifname]));
+
+        if !default.is_empty() {
+            self.captures_internet = true;
+            errors.extend(capture_internet(ifname).into_iter().map(|e| format!("{INTERNET_PROBLEM}: {e}")));
+        } else if self.captures_internet {
+            release_internet();
+            self.captures_internet = false;
+        }
+        errors
+    }
+}
+
+impl Drop for Interface {
+    fn drop(&mut self) {
+        release_internet();
+    }
+}
+
+/// Makes `have` equal to `want` with one `change` (true: add) per difference,
+/// except for those that fail.
+fn sync(have: &mut HashSet<String>, want: &HashSet<String>, errors: &mut Vec<String>, change: impl Fn(&str, bool) -> Result<(), String>) {
+    let mut changes: Vec<(String, bool)> = have.difference(want).map(|x| (x.clone(), false)).collect();
+    changes.extend(want.difference(have).map(|x| (x.clone(), true)));
+    for (item, add) in changes {
+        match change(&item, add) {
+            // What can't be removed is gone already, as far as we can tell.
+            Err(_) if !add => have.remove(&item),
+            Ok(()) if !add => have.remove(&item),
+            Ok(()) => have.insert(item),
+            Err(e) => {
+                errors.push(e);
+                false
+            }
+        };
+    }
+}
+
+/// How problems start that let internet traffic take the wrong way.
+pub const INTERNET_PROBLEM: &str = "exit node";
+
+/// Our routing table and rule priorities for internet traffic. They come
+/// before Tailscale's own (5210 to 5270), in case that runs as well, and
 /// before the main table's (32766).
-const EXIT_TABLE: &str = "5252";
-const PREF_OWN: &str = "5250";
-const PREF_SPECIFIC: &str = "5251";
-const PREF_EXIT: &str = "5252";
+const TABLE: &str = "5252";
+const PREF_OWN: &str = "5180";
+const PREF_SPECIFIC: &str = "5181";
+const PREF_CAPTURE: &str = "5182";
 
 /// Sends everything without a more specific route into the tunnel, except
 /// this process's own traffic: that is what carries the tunnel. The clients
 /// open sockets in many places (including Go's DNS resolver), so they are
 /// recognised by user id rather than by marking each socket. Run meshmux as
 /// its own user to exempt nothing else.
-fn exit_on(ifname: &str) -> Vec<String> {
-    exit_off(); // rules left over from a crash
+///
+/// Only adds what is missing, so it also repairs rules that something else
+/// removed (systemd-networkd does, when it restarts).
+fn capture_internet(ifname: &str) -> Vec<String> {
     // SAFETY: always succeeds.
     let uid = unsafe { libc::getuid() };
     let own = format!("{uid}-{uid}");
     let mut errors = Vec::new();
-    for family in ["-4", "-6"] {
-        // The catch-all rule is last, so a failure before it changes nothing.
-        let steps = [
-            vec![family, "route", "replace", "default", "dev", ifname, "table", EXIT_TABLE],
-            vec![family, "rule", "add", "pref", PREF_OWN, "uidrange", &own, "lookup", "main"],
+    for family in families() {
+        let route = ip(&[family, "route", "replace", "default", "dev", ifname, "table", TABLE]);
+        if let Err(e) = route {
+            // Better no internet than the wrong way out.
+            let _ = ip(&[family, "route", "replace", "unreachable", "default", "metric", "9999", "table", TABLE]);
+            errors.push(e);
+        }
+        let present = match ip_output(&[family, "rule", "show"]) {
+            Ok(rules) => rules,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        let rules: [(&str, &[&str]); 3] = [
+            (PREF_OWN, &["uidrange", &own, "lookup", "main"]),
             // The LAN and the overlays keep their routes; only "default" is skipped.
-            vec![family, "rule", "add", "pref", PREF_SPECIFIC, "lookup", "main", "suppress_prefixlength", "0"],
-            vec![family, "rule", "add", "pref", PREF_EXIT, "lookup", EXIT_TABLE],
+            (PREF_SPECIFIC, &["lookup", "main", "suppress_prefixlength", "0"]),
+            // Last, so that a failure before it changes nothing.
+            (PREF_CAPTURE, &["lookup", TABLE]),
         ];
-        if let Err(e) = steps.iter().try_for_each(|args| ip(args)) {
-            errors.push(format!("exit node: {e}"));
+        for (pref, rule) in rules.iter().filter(|(pref, _)| !has_rule(&present, pref)) {
+            if let Err(e) = ip(&[&[family, "rule", "add", "pref", pref], *rule].concat()) {
+                errors.push(e);
+                break;
+            }
         }
     }
     errors
 }
 
-/// Undoes [`exit_on`]. Harmless if nothing is set up.
-pub fn exit_off() {
+/// Whether the output of `ip rule show` has a rule of this priority.
+fn has_rule(rules: &str, pref: &str) -> bool {
+    rules.lines().any(|l| l.split(':').next() == Some(pref))
+}
+
+/// IPv4, and IPv6 unless it is turned off on this machine. (Then there is
+/// nothing to capture, and trying would fail.)
+fn families() -> impl Iterator<Item = &'static str> {
+    let v6 = std::fs::read_to_string("/proc/net/if_inet6").is_ok_and(|s| !s.trim().is_empty());
+    ["-4", "-6"].into_iter().filter(move |f| *f == "-4" || v6)
+}
+
+/// Undoes [`capture_internet`]. Harmless if nothing is set up.
+fn release_internet() {
     for family in ["-4", "-6"] {
-        for pref in [PREF_EXIT, PREF_SPECIFIC, PREF_OWN] {
+        for pref in [PREF_CAPTURE, PREF_SPECIFIC, PREF_OWN] {
             while ip(&[family, "rule", "del", "pref", pref]).is_ok() {}
         }
-        let _ = ip(&[family, "route", "flush", "table", EXIT_TABLE]);
+        let _ = ip(&[family, "route", "flush", "table", TABLE]);
     }
 }
 
@@ -165,14 +240,68 @@ pub fn configure_resolved(ifname: &str, dns: &[IpAddr], domains: &[String]) -> O
     Some(run(dns_args).and_then(|_| run(domain_args)))
 }
 
-/// Nameservers from /etc/resolv.conf, for names the core forwards.
+/// The machine's own nameservers, for names the core forwards. `exclude` are
+/// ours. Not systemd-resolved's stub: it sends names of our networks to us,
+/// so one we don't know would go round in circles.
 pub fn system_resolvers(exclude: &[IpAddr]) -> Vec<SocketAddr> {
-    std::fs::read_to_string("/etc/resolv.conf")
-        .unwrap_or_default()
+    let read = |path| parse_resolvers(&std::fs::read_to_string(path).unwrap_or_default(), exclude);
+    let servers = read("/etc/resolv.conf");
+    if servers.iter().any(|s| is_resolved_stub(s.ip())) {
+        return read("/run/systemd/resolve/resolv.conf"); // what it uses itself
+    }
+    servers
+}
+
+fn is_resolved_stub(ip: IpAddr) -> bool {
+    ip == IpAddr::from([127, 0, 0, 53]) || ip == IpAddr::from([127, 0, 0, 54])
+}
+
+fn parse_resolvers(resolv_conf: &str, exclude: &[IpAddr]) -> Vec<SocketAddr> {
+    resolv_conf
         .lines()
         .filter_map(|l| l.trim().strip_prefix("nameserver"))
-        .filter_map(|s| s.trim().split('%').next()?.parse::<IpAddr>().ok())
-        .filter(|ip| !exclude.contains(ip))
-        .map(|ip| SocketAddr::new(ip, 53))
+        .filter_map(|s| parse_resolver(s.trim()))
+        .filter(|s| !exclude.contains(&s.ip()))
         .collect()
+}
+
+/// `fe80::1%eth0` only works with its interface, as a number.
+fn parse_resolver(s: &str) -> Option<SocketAddr> {
+    let Some((addr, zone)) = s.split_once('%') else { return Some(SocketAddr::new(s.parse().ok()?, 53)) };
+    let scope = zone.parse().ok().or_else(|| {
+        let name = CString::new(zone).ok()?;
+        // SAFETY: a valid C string; 0 means there is no such interface.
+        Some(unsafe { libc::if_nametoindex(name.as_ptr()) }).filter(|i| *i != 0)
+    })?;
+    Some(SocketAddrV6::new(addr.parse().ok()?, 53, 0, scope).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_resolv_conf() {
+        let text = "# nameserver 9.9.9.9\nsearch lan\nnameserver 192.168.1.1\nnameserver fd00::53\nnameserver fe80::1%7\nnameserver fe80::1%nope0\n";
+        let servers: Vec<String> = parse_resolvers(text, &["fd00::53".parse().unwrap()]).iter().map(|s| s.to_string()).collect();
+        assert_eq!(servers, ["192.168.1.1:53", "[fe80::1%7]:53"]);
+    }
+
+    #[test]
+    fn rules_are_found_by_priority() {
+        let rules = "0:\tfrom all lookup local\n5180:\tfrom all uidrange 0-0 lookup main\n32766:\tfrom all lookup main\n";
+        assert!(has_rule(rules, "5180"));
+        assert!(!has_rule(rules, "518") && !has_rule(rules, "5182"));
+    }
+
+    #[test]
+    fn failed_changes_are_tried_again() {
+        let set = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let (mut have, want) = (set(&["old", "keep"]), set(&["keep", "new", "bad"]));
+        let mut errors = Vec::new();
+        sync(&mut have, &want, &mut errors, |x, _| if x == "bad" { Err(x.into()) } else { Ok(()) });
+        assert_eq!((&have, &errors[..]), (&set(&["keep", "new"]), &["bad".to_string()][..]));
+        sync(&mut have, &want, &mut errors, |_, _| Ok(()));
+        assert_eq!(have, want);
+    }
 }

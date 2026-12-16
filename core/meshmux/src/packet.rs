@@ -6,19 +6,32 @@ pub const PROTO_ICMP: u8 = 1;
 pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
 pub const PROTO_ICMPV6: u8 = 58;
+/// "Next header" of an IPv6 fragment header.
+const IPV6_FRAGMENT: u8 = 44;
 
 pub const IPV4_HEADER: usize = 20;
 pub const IPV6_HEADER: usize = 40;
+
+/// Which piece of a larger packet this is. Only the first piece carries the
+/// transport header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fragment {
+    /// Shared by all pieces of one packet.
+    pub id: u32,
+    pub first: bool,
+}
 
 /// The parts of an IP header the router cares about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IpInfo {
     pub src: IpAddr,
     pub dst: IpAddr,
-    /// Transport protocol (after IPv6 extension headers are ruled out).
+    /// Transport protocol. Behind an IPv6 extension header other than the
+    /// fragment header, that header's own number.
     pub proto: u8,
-    /// Offset of the transport header.
+    /// Offset of the transport header, or of the data in later fragments.
     pub payload_offset: usize,
+    pub fragment: Option<Fragment>,
 }
 
 /// Reads the version, addresses and protocol. Returns `None` for anything
@@ -34,11 +47,15 @@ pub fn parse(packet: &[u8]) -> Option<IpInfo> {
             if ihl < IPV4_HEADER || total < ihl || packet.len() < total {
                 return None;
             }
+            let flags = u16::from_be_bytes([packet[6], packet[7]]);
+            let (more, offset) = (flags & 0x2000 != 0, flags & 0x1fff);
+            let id = u32::from(u16::from_be_bytes([packet[4], packet[5]]));
             Some(IpInfo {
                 src: IpAddr::V4(v4_at(packet, 12)),
                 dst: IpAddr::V4(v4_at(packet, 16)),
                 proto: packet[9],
                 payload_offset: ihl,
+                fragment: (more || offset != 0).then_some(Fragment { id, first: offset == 0 }),
             })
         }
         6 => {
@@ -49,11 +66,23 @@ pub fn parse(packet: &[u8]) -> Option<IpInfo> {
             if packet.len() < IPV6_HEADER + payload {
                 return None;
             }
+            let (mut proto, mut payload_offset, mut fragment) = (packet[6], IPV6_HEADER, None);
+            if proto == IPV6_FRAGMENT {
+                if payload < 8 {
+                    return None;
+                }
+                let h = &packet[IPV6_HEADER..IPV6_HEADER + 8];
+                proto = h[0];
+                payload_offset += 8;
+                let first = u16::from_be_bytes([h[2], h[3]]) & 0xfff8 == 0;
+                fragment = Some(Fragment { id: u32::from_be_bytes([h[4], h[5], h[6], h[7]]), first });
+            }
             Some(IpInfo {
                 src: IpAddr::V6(v6_at(packet, 8)),
                 dst: IpAddr::V6(v6_at(packet, 24)),
-                proto: packet[6],
-                payload_offset: IPV6_HEADER,
+                proto,
+                payload_offset,
+                fragment,
             })
         }
         _ => None,
@@ -108,15 +137,43 @@ pub fn pseudo_header_sum(src: IpAddr, dst: IpAddr, proto: u8, len: usize) -> u32
     acc
 }
 
+/// Where a transport header keeps its checksum.
+fn checksum_offset(proto: u8) -> Option<usize> {
+    match proto {
+        PROTO_TCP => Some(16),
+        PROTO_UDP => Some(6),
+        PROTO_ICMP | PROTO_ICMPV6 => Some(2),
+        _ => None,
+    }
+}
+
+/// Corrects the transport checksum of `l4` after an address in the IP header
+/// changed from `old` to `new` (RFC 1624). Unlike [`fix_l4_checksum`] it
+/// doesn't need the rest of the packet, so it works on a first fragment.
+pub fn adjust_l4_checksum(proto: u8, l4: &mut [u8], old: IpAddr, new: IpAddr) {
+    if proto == PROTO_ICMP {
+        return; // doesn't cover addresses
+    }
+    let Some(field) = checksum_offset(proto).and_then(|at| l4.get_mut(at..at + 2)) else { return };
+    let before = u16::from_be_bytes([field[0], field[1]]);
+    if proto == PROTO_UDP && before == 0 {
+        return; // sent without a checksum
+    }
+    let add = |acc, ip, invert: bool| match ip {
+        IpAddr::V4(a) => sum(acc, &a.octets().map(|b| if invert { !b } else { b })),
+        IpAddr::V6(a) => sum(acc, &a.octets().map(|b| if invert { !b } else { b })),
+    };
+    let mut after = finish(add(add(u32::from(!before), old, true), new, false));
+    if proto == PROTO_UDP && after == 0 {
+        after = 0xffff;
+    }
+    field.copy_from_slice(&after.to_be_bytes());
+}
+
 /// Recomputes the transport checksum of `l4` (the bytes after the IP header).
 /// ICMPv4 has no pseudo-header; everything else does.
 pub fn fix_l4_checksum(src: IpAddr, dst: IpAddr, proto: u8, l4: &mut [u8]) {
-    let at = match proto {
-        PROTO_TCP => 16,
-        PROTO_UDP => 6,
-        PROTO_ICMP | PROTO_ICMPV6 => 2,
-        _ => return,
-    };
+    let Some(at) = checksum_offset(proto) else { return };
     if l4.len() < at + 2 {
         return;
     }

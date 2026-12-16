@@ -130,7 +130,7 @@ fn draw(f: &mut Frame, app: &App, status: &Value, table: &mut TableState) {
                 Style::new().bold().fg(if app.store.config.enabled { Color::Green } else { Color::Red }),
             ),
             Span::raw(format!("  Exit: {}  ·", show::exit_summary(status))),
-            Span::raw(format!("  TUN {}  ·  DNS {}  ·  ULA {}/48", app.ifname, dns, app.store.config.ula_prefix)),
+            Span::raw(format!("  TUN {}  ·  DNS {}  ·  ULA {}/48", app.interface_name(), dns, app.store.config.ula_prefix)),
         ]),
         header,
     );

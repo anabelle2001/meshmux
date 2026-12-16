@@ -176,6 +176,20 @@ pkgs.testers.runNixOSTest {
         client.succeed("systemctl restart meshmux")
         wait_seen_as(VIA_GATEWAY)
 
+    with subtest("nothing leaks before the exit node is connected"):
+        client.succeed("systemctl stop meshmux")
+        server.succeed("systemctl stop headscale")
+        client.succeed("systemctl start meshmux")
+        client.wait_until_succeeds("meshmux status --json | jq -e .exit_node.blocked", timeout=30)
+        client.fail(f"curl -s --max-time 3 {INTERNET}")
+        assert client.succeed("curl -4sSk https://server/whoami").strip() == DIRECT, "the LAN still works"
+        server.succeed("systemctl start headscale")
+        wait_seen_as(VIA_GATEWAY)
+
+    with subtest("removed rules come back"):
+        client.succeed("ip -4 rule del pref 5182")
+        wait_seen_as(VIA_GATEWAY)
+
     with subtest("down and up"):
         client.succeed("meshmux down")
         wait_seen_as(DIRECT)
@@ -190,7 +204,7 @@ pkgs.testers.runNixOSTest {
         client.succeed("meshmux exit-node gateway-exit")
         wait_seen_as(VIA_GATEWAY)
         client.succeed("systemctl stop meshmux")
-        assert "525" not in rules(), rules()
+        assert "518" not in rules() and "5252" not in rules(), rules()
         assert seen_as() == DIRECT
   '';
 }

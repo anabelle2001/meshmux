@@ -182,6 +182,14 @@ impl GoBackend {
         }
     }
 
+    /// Disconnects and waits until the client has shut down. No packets or
+    /// events come from it afterwards.
+    pub fn stop(&self) {
+        // SAFETY: as above.
+        unsafe { ffi::mmgo_stop(self.handle) };
+        registry().write().unwrap().remove(&self.handle);
+    }
+
     /// Forgets the account and disconnects.
     pub fn logout(&self) -> Result<(), String> {
         // SAFETY: as above.
@@ -212,12 +220,9 @@ impl Backend for GoBackend {
 
 impl Drop for GoBackend {
     fn drop(&mut self) {
+        self.stop();
         // SAFETY: handle came from mmgo_new; it is freed exactly once here.
-        unsafe {
-            ffi::mmgo_stop(self.handle);
-            ffi::mmgo_free(self.handle);
-        }
-        registry().write().unwrap().remove(&self.handle);
+        unsafe { ffi::mmgo_free(self.handle) };
     }
 }
 

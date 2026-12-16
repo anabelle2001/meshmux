@@ -265,8 +265,9 @@ public final class Repository {
                 exit = store.exitNode();
             }
             try {
-                s.setProfiles(json);
+                // First, so that internet traffic is held back from the start.
                 s.setExitNode(exit == null ? null : exit.toJson().toString());
+                s.setProfiles(json);
                 error.postValue(null);
             } catch (IllegalArgumentException | JSONException e) {
                 error.postValue("The core rejected the profile list: " + e.getMessage());

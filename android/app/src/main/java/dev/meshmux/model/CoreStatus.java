@@ -171,11 +171,14 @@ public final class CoreStatus {
     public static final class Exit {
         /** Internet traffic is going into that network. */
         public final boolean active;
+        /** Not active, and internet traffic is held back until it is. */
+        public final boolean blocked;
         /** The network still offers it. */
         public final boolean offered;
 
         Exit(JSONObject o) {
             active = o.optBoolean("active");
+            blocked = o.optBoolean("blocked");
             offered = o.optBoolean("offered");
         }
     }

@@ -6,7 +6,7 @@
 //! between that IPv6 view and the IPv4 packets the overlay network carries.
 //!
 //! Supported: TCP, UDP, ICMP echo request/reply. Not yet supported (packets are
-//! dropped): IPv4 fragments, IPv6 extension headers, and ICMP errors (which
+//! dropped): fragments, IPv6 extension headers, and ICMP errors (which
 //! would need the quoted inner packet translated too).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -22,7 +22,7 @@ const ICMPV6_ECHO_REPLY: u8 = 129;
 /// lowers the MSS option of TCP SYNs that exceed it.
 pub fn v6_to_v4(packet: &[u8], src: Ipv4Addr, dst: Ipv4Addr, max_mss: Option<u16>) -> Option<Vec<u8>> {
     let info = packet::parse(packet)?;
-    if !info.src.is_ipv6() {
+    if !info.src.is_ipv6() || info.fragment.is_some() {
         return None;
     }
     let payload_len = usize::from(u16::from_be_bytes([packet[4], packet[5]]));
@@ -66,12 +66,8 @@ pub fn v6_to_v4(packet: &[u8], src: Ipv4Addr, dst: Ipv4Addr, max_mss: Option<u16
 /// Translates an IPv4 packet to IPv6 with the given addresses.
 pub fn v4_to_v6(packet: &[u8], src: Ipv6Addr, dst: Ipv6Addr, max_mss: Option<u16>) -> Option<Vec<u8>> {
     let info = packet::parse(packet)?;
-    if !info.src.is_ipv4() {
+    if !info.src.is_ipv4() || info.fragment.is_some() {
         return None;
-    }
-    let fragment = u16::from_be_bytes([packet[6], packet[7]]);
-    if fragment & 0x3fff != 0 {
-        return None; // more-fragments flag or a non-zero offset
     }
     let ttl = packet[8];
     if ttl <= 1 {
