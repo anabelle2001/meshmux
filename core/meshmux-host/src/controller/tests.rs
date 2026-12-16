@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use meshmux::runtime::Backend;
-use meshmux::PeerOverride;
+use meshmux::{Kind, PeerOverride};
 
 /// Plays a client. Like the real ones it reports events from inside calls
 /// and waits until they are handled.
@@ -84,7 +84,7 @@ impl Setup {
             sk.lock().unwrap().push(sink.clone());
             Ok(Arc::new(Fake { id: id.into(), sink, log: lg.clone(), server: sv.clone() }))
         });
-        let config = Config { ula_prefix: "fd00:1:2::".into(), mtu: 1280, state_dir: dir };
+        let config = Config { ula_prefix: "fd00:1:2::".into(), mtu: 1280, state_dir: dir, aaaa_hint_route: true };
         let c = Controller::new(config, factory, Box::new(move |v| ev.lock().unwrap().push(v))).unwrap();
         Self { c, events, sinks, log, server }
     }
@@ -104,8 +104,13 @@ impl Setup {
         self.event(nth, profile, json!({ "type": "state", "state": state }));
     }
 
+    /// As front ends get it.
+    fn status(&self) -> Value {
+        serde_json::to_value(self.c.status()).unwrap()
+    }
+
     fn profile(&self, nth: usize) -> Value {
-        self.c.status()["profiles"][nth].clone()
+        self.status()["profiles"][nth].clone()
     }
 }
 
@@ -182,8 +187,12 @@ fn profiles_can_change_while_one_signs_out() {
     let on = |id: &str, slot| spec(id, Mode::On, slot, json!({}));
     s.c.set_profiles(vec![on("a", 1)]).unwrap();
     let server = s.server.lock().unwrap();
-    let done = s.c.sign_out("a");
+    s.event(0, "a", json!({ "type": "state", "state": "needs_login" }));
+    s.event(0, "a", json!({ "type": "login_url", "url": "https://login" }));
+    let (done, again) = (s.c.sign_out("a"), s.c.sign_out("a"));
     assert_eq!(s.profile(0)["state"], "stopped");
+    assert!(s.profile(0)["login_url"].is_null(), "that page is dead");
+    assert!(again.try_recv().is_err(), "not done yet either");
     s.c.set_profiles(vec![on("a", 1), on("b", 2)]).unwrap();
     s.c.set_profiles(vec![spec("a", Mode::Off, 1, json!({})), on("b", 2)]).unwrap();
     s.c.set_profiles(vec![spec("a", Mode::On, 1, json!({"setup_key": "x"})), on("b", 2)]).unwrap();
@@ -193,6 +202,7 @@ fn profiles_can_change_while_one_signs_out() {
     assert_eq!(calls, ["start a", "start b"], "a waits");
     drop(server);
     done.recv_timeout(SOON).unwrap().unwrap();
+    again.recv_timeout(SOON).unwrap().unwrap();
     let calls = s.calls();
     assert_eq!(calls[calls.len() - 2..], ["stop a", "start a"]);
     assert_eq!(s.profile(0)["state"], "starting");
@@ -308,7 +318,7 @@ fn devices_show_collisions_and_overrides() {
     let s = Setup::new();
     let c = &s.c;
     two_networks_on(c);
-    let dev = c.status()["profiles"][1]["devices"][0].clone();
+    let dev = s.status()["profiles"][1]["devices"][0].clone();
     assert_eq!((dev["dns"].as_str(), dev["v4"].as_str()), (Some("b-nas.netbird.cloud"), Some("100.108.0.2")));
     assert_eq!(dev["qualified_v6"], "fd00:1:2:2::646c:2", "works next to its own address");
     assert_eq!(dev["collisions"][0]["profile"], "a");
@@ -318,7 +328,7 @@ fn devices_show_collisions_and_overrides() {
     let mut b = spec("b", Mode::On, 2, json!({}));
     b.overrides.insert("b-nas.netbird.cloud".into(), PeerOverride::Qualified);
     c.set_profiles(vec![spec("a", Mode::On, 1, json!({})), b]).unwrap();
-    let dev = c.status()["profiles"][1]["devices"][0].clone();
+    let dev = s.status()["profiles"][1]["devices"][0].clone();
     assert_eq!(dev["dns"], "b-nas.b.netbird6");
     assert_eq!(dev["v6"], "fd00:1:2:2::646c:2");
     assert!(dev["v4"].is_null());
@@ -331,7 +341,7 @@ fn the_internet_is_blocked_unless_the_exit_carries_it() {
     let s = Setup::new();
     let c = &s.c;
     let captured = || c.vpn_config().routes.iter().any(|r| r.prefix_len() == 0);
-    let exit = || c.status()["exit_node"].clone();
+    let exit = || s.status()["exit_node"].clone();
     c.set_exit_node(Some(ExitChoice { profile: "b".into(), node: "gw".into() })).unwrap();
     assert!(!captured(), "no such profile yet");
 
@@ -345,6 +355,8 @@ fn the_internet_is_blocked_unless_the_exit_carries_it() {
     s.state(0, "b", "needs_login");
     assert!(!captured(), "the browser has to reach the login page");
     assert_eq!(exit()["blocked"], false);
+    s.state(0, "b", "needs_approval");
+    assert!(captured(), "nothing to open, so no reason to let traffic out");
 
     s.state(0, "b", "connected");
     two_networks_on(c);
@@ -376,6 +388,6 @@ fn link_local_resolvers_keep_their_interface() {
 fn rejects_invalid_configuration() {
     let s = Setup::new();
     assert!(s.c.set_profiles(vec![spec("a", Mode::On, 0, json!({}))]).is_err());
-    let config = Config { ula_prefix: "fd00:1:2::".into(), mtu: 576, state_dir: "/nonexistent".into() };
+    let config = Config { ula_prefix: "fd00:1:2::".into(), mtu: 576, state_dir: "/nonexistent".into(), aaaa_hint_route: true };
     assert!(Controller::new(config, crate::go_factory(), Box::new(|_| {})).is_err());
 }

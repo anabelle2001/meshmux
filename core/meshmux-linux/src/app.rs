@@ -7,13 +7,14 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use meshmux::{InternetPolicy, Mode};
-use meshmux_host::{go_factory, ExitChoice, Config as HostConfig, Controller};
+use meshmux::{Mode, MIN_MTU};
+use meshmux_host::{go_factory, Config as HostConfig, Controller, ExitChoice};
 use serde_json::{json, Value};
 
 use crate::config::Store;
 use crate::control::{self, Request, Server};
 use crate::net::{self, Interface};
+use crate::status::{DaemonStatus, Exit, Profile};
 
 pub struct App {
     pub store: Store,
@@ -47,35 +48,40 @@ enum Upstream {
 const CHECK: Duration = Duration::from_secs(10);
 
 impl App {
-    pub fn start(store: Store, state_dir: PathBuf, ifname: &str, upstream: Option<Vec<SocketAddr>>, socket: PathBuf) -> Result<Self, String> {
+    pub fn start(
+        store: Store,
+        state_dir: PathBuf,
+        ifname: &str,
+        upstream: Option<Vec<SocketAddr>>,
+        socket: PathBuf,
+    ) -> Result<Self, String> {
         let server = Server::bind(socket)?;
         let (tx, events) = channel();
         let tx = Mutex::new(tx);
         let controller = Controller::new(
-            HostConfig { ula_prefix: store.config.ula_prefix.clone(), mtu: 1280, state_dir },
+            // glibc doesn't hide AAAA answers the way Android's resolver does.
+            HostConfig { ula_prefix: store.config.ula_prefix.clone(), mtu: MIN_MTU, state_dir, aaaa_hint_route: false },
             go_factory(),
             Box::new(move |event| {
                 let _ = tx.lock().unwrap().send(event);
             }),
         )?;
-        // glibc doesn't hide AAAA answers the way Android's resolver does.
-        controller.runtime.engine_mut().aaaa_hint_route = false;
-
         let fd = net::open_tun(ifname).map_err(|e| format!("opening TUN {ifname}: {e} (needs CAP_NET_ADMIN)"))?;
-        controller.runtime.attach_tun(fd).map_err(|e| e.to_string())?;
+        controller.attach_tun(fd).map_err(|e| e.to_string())?;
         let dns: Vec<IpAddr> = controller.vpn_config().dns_servers;
         let upstream = match upstream {
             Some(servers) => {
-                controller.runtime.set_upstream_dns(servers);
+                controller.set_upstream_dns(servers);
                 Upstream::Fixed
             }
             None => Upstream::System(Vec::new()),
         };
 
+        let interface = Interface::new(ifname, store.uses_exit_node());
         let mut app = Self {
             store,
             controller,
-            interface: Interface::new(ifname),
+            interface,
             server,
             events,
             problems: Vec::new(),
@@ -90,7 +96,7 @@ impl App {
         app.update_upstream();
         if app.store.uses_exit_node() {
             // Until the clients have been started and the real policy is known.
-            app.controller.runtime.engine_mut().set_internet_policy(InternetPolicy::Block);
+            app.controller.hold_internet();
             app.apply_network();
         }
         app.apply_profiles();
@@ -131,7 +137,7 @@ impl App {
         if servers != *current {
             *current = servers.clone();
             self.note(format!("upstream DNS {servers:?}"));
-            self.controller.runtime.set_upstream_dns(servers);
+            self.controller.set_upstream_dns(servers);
         }
     }
 
@@ -152,14 +158,9 @@ impl App {
     /// Sends our names, and only those, to the core's resolver.
     fn apply_dns(&mut self, servers: &[IpAddr]) -> Option<String> {
         let mut domains = vec!["netbird6".to_string(), "tailscale6".to_string()];
-        if let Some(profiles) = self.controller.status()["profiles"].as_array() {
-            for (p, conf) in profiles.iter().zip(&self.store.config.profiles) {
-                if conf.mode == Mode::On && self.store.config.enabled {
-                    if let Some(d) = p["domain"].as_str() {
-                        domains.push(d.to_string());
-                    }
-                }
-            }
+        if self.store.config.enabled {
+            let on = self.status().profiles.into_iter().filter(|p| p.mode == Mode::On);
+            domains.extend(on.filter_map(|p| p.status.domain));
         }
         domains.dedup();
         if domains == self.dns_domains {
@@ -200,7 +201,9 @@ impl App {
                     let name = self.name_of(event["id"].as_str().unwrap_or(""));
                     let e = &event["event"];
                     match e["type"].as_str() {
-                        Some("login_url") if e["url"] == "" => self.note(format!("{name}: login not finished; log in again to get a new page")),
+                        Some("login_url") if e["url"] == "" => {
+                            self.note(format!("{name}: login not finished; log in again to get a new page"))
+                        }
                         Some("login_url") => {
                             let url = e["url"].as_str().unwrap_or("?");
                             let code = e["code"].as_str().map(|c| format!(" (code {c})")).unwrap_or_default();
@@ -231,7 +234,7 @@ impl App {
     /// Carries out a request, from the control socket or the TUI.
     pub fn handle(&mut self, req: &Request) -> Result<Value, String> {
         if let Request::Status = req {
-            return Ok(self.status());
+            return Ok(json!(self.status()));
         }
         if let Request::Ping = req {
             self.ping();
@@ -245,7 +248,7 @@ impl App {
             Request::Remove { profile } => Some(self.store.config.profiles[control::index(&self.store, profile)?].id.clone()),
             _ => None,
         };
-        let status = self.controller.status();
+        let status = self.status();
         let msg = control::apply(&mut self.store, Some(&status), req)?;
         self.note(msg.clone());
         if let Some(id) = removed {
@@ -254,7 +257,9 @@ impl App {
         self.apply_profiles();
         self.apply_network();
         match (req, self.internet_problem()) {
-            (Request::ExitNode { node: Some(_), .. }, Some(problem)) => Err(format!("{msg}, but internet traffic may still go out directly ({problem})")),
+            (Request::ExitNode { node: Some(_), .. }, Some(problem)) => {
+                Err(format!("{msg}, but internet traffic may still go out directly ({problem})"))
+            }
             _ => Ok(json!(msg)),
         }
     }
@@ -300,19 +305,21 @@ impl App {
     }
 
     /// The controller's status plus what only the configuration knows.
-    pub fn status(&self) -> Value {
-        let mut s = self.controller.status();
-        if !s["exit_node"].is_null() {
-            s["exit_node"]["problem"] = json!(self.internet_problem());
+    pub fn status(&self) -> DaemonStatus {
+        let core = self.controller.status();
+        let profiles = self.store.config.profiles.iter().map(|p| Profile {
+            name: p.name.clone(),
+            label: p.label.clone(),
+            kind: p.kind,
+            mode: p.mode,
+            status: core.profiles.iter().find(|s| s.id == p.id).cloned().unwrap_or_default(),
+        });
+        DaemonStatus {
+            enabled: self.store.config.enabled,
+            profiles: profiles.collect(),
+            conflicts: core.conflicts,
+            exit_node: core.exit_node.map(|status| Exit { status, problem: self.internet_problem().cloned() }),
         }
-        s["enabled"] = json!(self.store.config.enabled);
-        for (out, p) in s["profiles"].as_array_mut().into_iter().flatten().zip(&self.store.config.profiles) {
-            out["name"] = json!(p.name);
-            out["label"] = json!(p.label);
-            out["kind"] = json!(p.kind);
-            out["mode"] = json!(p.mode);
-        }
-        s
     }
 }
 

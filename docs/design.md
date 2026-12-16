@@ -148,6 +148,8 @@ The tunnel's only DNS server is `<prefix>::53`, served by the core:
 2. Names in an On profile's zone that match a known peer: answered locally.
    Any name in `ts.net` counts for Tailscale, because devices can be shared
    from another tailnet. A device named like something outside is ignored.
+   Which zone is a network's own is up to its server, so an On network is trusted
+   not to claim `com`.
 3. Everything else: forwarded to the underlying network's resolvers (the
    app sends them with `setUpstreamDns`), using sockets that bypass the
    tunnel because the app excludes itself from its own VPN.
@@ -178,6 +180,8 @@ While an exit node is chosen:
   in an outage, while signing out. The client has to confirm that the chosen
   node is in effect. The one
   exception is a profile that needs a login: its page has to be reachable.
+* On Linux this also holds if meshmux crashes: the rules stay, and lead nowhere
+  until it runs again. (`sudo meshmux exit-node off` removes them.)
 * If Linux refuses the routing rules, that can't be enforced. `meshmux status`
   says so, and it is tried again every 10 seconds.
 * DNS lookups the core forwards still go to the underlying network's resolvers.

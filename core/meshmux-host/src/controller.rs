@@ -10,15 +10,16 @@
 //!   calls a client (or drops one) may hold `state`. The engine's lock may be
 //!   taken inside `state`, never the other way round.
 
-use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 
-use meshmux::runtime::Runtime;
-use meshmux::{AddressPlan, Conflict, Engine, InternetPolicy, Kind, Mode, NetworkState, VpnConfig, MIN_MTU};
+use meshmux::runtime::{DnsForwarder, Runtime};
+use meshmux::{AddressPlan, Conflict, Engine, InternetPolicy, Mode, NetworkState, VpnConfig, MIN_MTU};
 use meshmux_go::EventSink;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,7 +27,7 @@ use serde_json::{json, Value};
 use crate::backend::{BackendFactory, StartableBackend};
 use crate::lease::Lease;
 use crate::profile::{valid_id, ExitChoice, ProfileSpec};
-use crate::status::{self, ProfileStatus};
+use crate::status::{self, ProfileStatus, State, Status};
 
 #[derive(Deserialize)]
 pub struct Config {
@@ -34,6 +35,13 @@ pub struct Config {
     #[serde(default = "default_mtu")]
     pub mtu: u16,
     pub state_dir: PathBuf,
+    /// See [`Engine::aaaa_hint_route`].
+    #[serde(default = "yes")]
+    pub aaaa_hint_route: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_mtu() -> u16 {
@@ -52,21 +60,21 @@ struct Running {
 }
 
 #[derive(Default)]
-struct State {
+struct Inner {
     /// The latest profile list, by id.
     specs: HashMap<String, ProfileSpec>,
     running: HashMap<String, Running>,
     /// Profiles whose last client is still signing out, or that of an earlier
     /// controller. It owns the state directory, so no other may start until it
-    /// is done.
-    leaving: HashSet<String>,
+    /// is done. Whoever waits for that is told the result.
+    leaving: HashMap<String, Vec<Sender<Result<(), String>>>>,
     status: HashMap<String, ProfileStatus>,
     exit: Option<ExitChoice>,
     generation: u64,
     shut_down: bool,
 }
 
-impl State {
+impl Inner {
     /// Where internet traffic should go. With an exit node chosen it is
     /// blocked whenever it can't go there, rather than quietly leaving another
     /// way. There are two exceptions: the profile is off, which is the user's
@@ -74,7 +82,7 @@ impl State {
     fn internet_policy(&self) -> InternetPolicy {
         let Some(exit) = &self.exit else { return InternetPolicy::Split };
         let wanted = self.specs.get(&exit.profile).is_some_and(|s| s.mode != Mode::Off);
-        let needs_login = self.status.get(&exit.profile).is_some_and(|s| s.state == "needs_login");
+        let needs_login = self.status.get(&exit.profile).is_some_and(|s| s.state == State::NeedsLogin);
         if wanted && !needs_login {
             InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() }
         } else {
@@ -84,12 +92,12 @@ impl State {
 }
 
 pub struct Controller {
-    pub runtime: Arc<Runtime>,
+    runtime: Arc<Runtime>,
     state_dir: PathBuf,
     factory: Box<BackendFactory>,
     notify: Box<dyn Fn(Value) + Send + Sync>,
     lifecycle: Mutex<()>,
-    state: Mutex<State>,
+    state: Mutex<Inner>,
     /// What front ends were last told about.
     announced: Mutex<(VpnConfig, Vec<Conflict>)>,
     me: Weak<Controller>,
@@ -117,16 +125,13 @@ impl EventSink for Sink {
 impl Controller {
     /// `notify` gets events (docs/jni.md) from many threads. It must not call
     /// back into the controller.
-    pub fn new(
-        config: Config,
-        factory: Box<BackendFactory>,
-        notify: Box<dyn Fn(Value) + Send + Sync>,
-    ) -> Result<Arc<Self>, String> {
+    pub fn new(config: Config, factory: Box<BackendFactory>, notify: Box<dyn Fn(Value) + Send + Sync>) -> Result<Arc<Self>, String> {
         let prefix = config.ula_prefix.parse().map_err(|_| format!("bad ula_prefix {:?}", config.ula_prefix))?;
         if config.mtu < MIN_MTU {
             return Err(format!("mtu {} is below {MIN_MTU}, the least IPv6 allows", config.mtu));
         }
-        let engine = Engine::new(AddressPlan::new(prefix)?, config.mtu);
+        let mut engine = Engine::new(AddressPlan::new(prefix)?, config.mtu);
+        engine.aaaa_hint_route = config.aaaa_hint_route;
         let initial_vpn = engine.vpn_config();
         Ok(Arc::new_cyclic(|me| Self {
             runtime: Runtime::new(engine),
@@ -158,19 +163,18 @@ impl Controller {
             state.status.retain(|id, _| specs.iter().any(|s| s.id == *id));
             for s in &specs {
                 if s.mode == Mode::Off {
-                    state.status.insert(s.id.clone(), ProfileStatus::new(&s.id, "off"));
+                    state.status.insert(s.id.clone(), ProfileStatus::new(&s.id, State::Off));
                 } else {
                     // One without a client waits for its last one to sign out.
-                    let waiting = || ProfileStatus::new(&s.id, "stopped");
+                    let waiting = || ProfileStatus::new(&s.id, State::Stopped);
                     let st = state.status.entry(s.id.clone()).or_insert_with(waiting);
-                    if st.state == "off" {
+                    if st.state == State::Off {
                         *st = waiting();
                     }
                 }
             }
-            let keep = |id: &String, r: &Running| {
-                specs.iter().any(|s| s.id == *id && s.mode != Mode::Off && self.backend_config(s) == r.config)
-            };
+            let keep =
+                |id: &String, r: &Running| specs.iter().any(|s| s.id == *id && s.mode != Mode::Off && self.backend_config(s) == r.config);
             let gone: Vec<String> = state.running.iter().filter(|(id, r)| !keep(id, r)).map(|(id, _)| id.clone()).collect();
             gone.into_iter().filter_map(|id| state.running.remove_entry(&id)).collect()
         };
@@ -227,10 +231,7 @@ impl Controller {
             Value::Object(m) => Value::Object(m.clone()),
             _ => json!({}),
         };
-        cfg["kind"] = json!(match s.kind {
-            Kind::NetBird => "netbird",
-            Kind::Tailscale => "tailscale",
-        });
+        cfg["kind"] = json!(s.kind);
         cfg["state_dir"] = json!(self.state_dir.join(&s.id));
         cfg
     }
@@ -242,16 +243,16 @@ impl Controller {
         let lease = Lease::try_take(&dir);
         let (spec, generation, node) = {
             let mut state = self.state.lock().unwrap();
-            if state.shut_down || state.running.contains_key(id) || state.leaving.contains(id) {
+            if state.shut_down || state.running.contains_key(id) || state.leaving.contains_key(id) {
                 return;
             }
             let Some(spec) = state.specs.get(id).filter(|s| s.mode != Mode::Off).cloned() else { return };
             if lease.is_none() {
-                state.leaving.insert(id.to_owned());
+                state.leaving.insert(id.to_owned(), Vec::new());
                 let (Some(me), id) = (self.me.upgrade(), id.to_owned()) else { return };
                 std::thread::spawn(move || {
                     drop(Lease::take(&dir));
-                    me.has_left(&id);
+                    me.has_left(&id, Ok(()));
                 });
                 return;
             }
@@ -271,15 +272,15 @@ impl Controller {
         let started = created.and_then(|backend| {
             self.runtime.set_backend(id, backend.clone());
             self.state.lock().unwrap().running.insert(id.to_owned(), Running { backend: backend.clone(), config, generation });
-            self.set_state(id, "starting", None);
+            self.set_state(id, State::Starting, None);
             backend.set_exit_node(&node).and(backend.start())
         });
         if let Err(e) = started {
-            self.set_state(id, "error", Some(&e));
+            self.set_state(id, State::Error, Some(&e));
         }
     }
 
-    fn set_state(&self, id: &str, state: &str, error: Option<&str>) {
+    fn set_state(&self, id: &str, state: State, error: Option<&str>) {
         if let Some(st) = self.state.lock().unwrap().status.get_mut(id) {
             st.set_state(state, error);
         }
@@ -330,14 +331,36 @@ impl Controller {
         self.runtime.engine().vpn_config()
     }
 
-    pub fn set_upstream_dns(&self, servers: &[String]) {
-        let parsed = servers
-            .iter()
-            .filter_map(|s| {
-                s.parse::<SocketAddr>().ok().or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
-            })
-            .collect();
-        self.runtime.set_upstream_dns(parsed);
+    /// Blocks internet traffic if an exit node is going to carry it. For
+    /// front ends that can set up the tunnel before they call
+    /// [`set_profiles`](Self::set_profiles), which then decides.
+    pub fn hold_internet(&self) {
+        self.runtime.engine_mut().set_internet_policy(InternetPolicy::Block);
+    }
+
+    /// See [`Runtime::attach_tun`].
+    pub fn attach_tun(&self, fd: OwnedFd) -> std::io::Result<()> {
+        self.runtime.attach_tun(fd)
+    }
+
+    /// See [`Runtime::detach_tun`].
+    pub fn detach_tun(&self) {
+        self.runtime.detach_tun();
+    }
+
+    /// See [`Runtime::set_upstream_dns`].
+    pub fn set_upstream_dns(&self, servers: Vec<SocketAddr>) {
+        self.runtime.set_upstream_dns(servers);
+    }
+
+    /// See [`Runtime::set_dns_forwarder`].
+    pub fn set_dns_forwarder(&self, forwarder: Option<Arc<DnsForwarder>>) {
+        self.runtime.set_dns_forwarder(forwarder);
+    }
+
+    /// See [`Runtime::dns_answer`].
+    pub fn dns_answer(&self, id: u64, reply: Option<&[u8]>) {
+        self.runtime.dns_answer(id, reply);
     }
 
     /// The user wants to log in to a profile now. A `login_url` event with
@@ -346,12 +369,12 @@ impl Controller {
         let _lifecycle = self.lifecycle.lock().unwrap(); // it may start the client
         let backend = {
             let mut state = self.state.lock().unwrap();
-            if state.leaving.contains(id) {
+            if state.leaving.contains_key(id) {
                 return Err("the profile is still signing out".into());
             }
             let backend = state.running.get(id).map(|r| r.backend.clone()).ok_or("the profile is off")?;
             let Some(st) = state.status.get_mut(id) else { return Ok(()) };
-            if st.state == "connected" {
+            if st.state == State::Connected {
                 return Ok(());
             }
             st.forget_login_page();
@@ -384,16 +407,20 @@ impl Controller {
         let (spec, client) = {
             let mut state = self.state.lock().unwrap();
             let spec = if for_good { state.specs.remove(id) } else { state.specs.get(id).cloned() };
-            if state.shut_down || !state.leaving.insert(id.to_owned()) {
-                // Signing out already. If that was not for good, it is now.
-                let _ = tx.send(Ok(()));
+            if state.shut_down {
+                let _ = tx.send(Err("already shut down".into()));
                 return done;
             }
+            if let Some(waiting) = state.leaving.get_mut(id) {
+                waiting.push(tx);
+                return done;
+            }
+            state.leaving.insert(id.to_owned(), vec![tx]);
             (spec, state.running.remove(id).map(|r| r.backend))
         };
         if client.is_some() {
             self.disconnect(id);
-            self.set_state(id, "stopped", None);
+            self.set_state(id, State::Stopped, None);
         }
         self.apply_internet_policy();
         self.check_changes();
@@ -423,24 +450,29 @@ impl Controller {
                 }
             }
             drop(lease);
-            me.has_left(&id);
-            let _ = tx.send(result);
+            me.has_left(&id, result);
         });
         done
     }
 
     /// The last client is done with the state directory.
-    fn has_left(&self, id: &str) {
-        let _lifecycle = self.lifecycle.lock().unwrap();
-        self.disconnect(id); // what it reported meanwhile
-        self.state.lock().unwrap().leaving.remove(id);
-        self.start_if_wanted(id);
-        self.apply_internet_policy();
-        self.check_changes();
+    fn has_left(&self, id: &str, result: Result<(), String>) {
+        let waiting = {
+            let _lifecycle = self.lifecycle.lock().unwrap();
+            self.disconnect(id); // what it reported meanwhile
+            let waiting = self.state.lock().unwrap().leaving.remove(id);
+            self.start_if_wanted(id);
+            self.apply_internet_policy();
+            self.check_changes();
+            waiting
+        };
+        for tx in waiting.into_iter().flatten() {
+            let _ = tx.send(result.clone());
+        }
     }
 
     /// Everything a front end shows (docs/jni.md).
-    pub fn status(&self) -> Value {
+    pub fn status(&self) -> Status {
         // Copied first: the engine's lock must not be taken before `state`.
         let (known, exit) = {
             let state = self.state.lock().unwrap();

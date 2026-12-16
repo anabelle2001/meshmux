@@ -77,13 +77,7 @@ pub fn parse(packet: &[u8]) -> Option<IpInfo> {
                 let first = u16::from_be_bytes([h[2], h[3]]) & 0xfff8 == 0;
                 fragment = Some(Fragment { id: u32::from_be_bytes([h[4], h[5], h[6], h[7]]), first });
             }
-            Some(IpInfo {
-                src: IpAddr::V6(v6_at(packet, 8)),
-                dst: IpAddr::V6(v6_at(packet, 24)),
-                proto,
-                payload_offset,
-                fragment,
-            })
+            Some(IpInfo { src: IpAddr::V6(v6_at(packet, 8)), dst: IpAddr::V6(v6_at(packet, 24)), proto, payload_offset, fragment })
         }
         _ => None,
     }
@@ -243,11 +237,7 @@ pub fn l4_checksum_ok(packet: &[u8]) -> bool {
         IpAddr::V6(_) => IPV6_HEADER + usize::from(u16::from_be_bytes([packet[4], packet[5]])),
     };
     let l4 = &packet[info.payload_offset..end];
-    let acc = if info.proto == PROTO_ICMP {
-        0
-    } else {
-        pseudo_header_sum(info.src, info.dst, info.proto, l4.len())
-    };
+    let acc = if info.proto == PROTO_ICMP { 0 } else { pseudo_header_sum(info.src, info.dst, info.proto, l4.len()) };
     finish(sum(acc, l4)) == 0
 }
 

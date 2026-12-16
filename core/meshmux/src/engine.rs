@@ -4,14 +4,15 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV6};
 
 use crate::addr::{AddressPlan, Prefix};
-use crate::dns::{self, Answer};
-use crate::packet::{self, PROTO_UDP};
-use crate::profile::{valid_label, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};
+use crate::packet;
+use crate::profile::{valid_label, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};
 use crate::siit;
 use crate::snat::SourceNat;
 
-/// TTL of answers the resolver makes up itself.
-const DNS_TTL: u32 = 30;
+mod conflicts;
+mod names;
+
+pub use conflicts::{Collision, Conflict, ConflictReason};
 
 /// The smallest MTU that IPv6 allows.
 pub const MIN_MTU: u16 = 1280;
@@ -45,40 +46,6 @@ pub struct VpnConfig {
     pub addresses: Vec<InterfaceAddress>,
     pub routes: Vec<Prefix>,
     pub dns_servers: Vec<IpAddr>,
-}
-
-/// Two On profiles claim the same thing. The earlier profile wins.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Conflict {
-    pub winner: String,
-    pub loser: String,
-    pub reason: ConflictReason,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
-pub enum ConflictReason {
-    /// Both route an overlapping network. Peers are still matched by exact
-    /// address first, so this only matters for addresses neither knows.
-    Prefix { winner: Prefix, loser: Prefix },
-    /// Peers in both networks use the same addresses. Only the winner's are
-    /// reachable.
-    PeerAddresses { addrs: Vec<IpAddr> },
-}
-
-/// Another On profile's device with the same address as a given peer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Collision {
-    /// The other device's profile.
-    pub profile: String,
-    /// The other device's [`Peer::name`].
-    pub peer: String,
-    pub addrs: Vec<IpAddr>,
-    /// Whether the shared addresses reach the other device, not this one.
-    pub other_wins: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,16 +117,6 @@ impl Profile {
     /// The peers that use their own addresses on this device.
     fn native_peers(&self) -> impl Iterator<Item = &Peer> {
         self.net.peers.iter().filter(|p| self.config.mode == Mode::On && !self.is_qualified(p))
-    }
-
-    /// Whether the network may say what `name` (lower case) means. A device
-    /// called `example.com` doesn't get to replace the real one.
-    fn may_name(&self, name: &str) -> bool {
-        let inside = |zone: &str| {
-            let zone = zone.trim_matches('.').to_ascii_lowercase();
-            !zone.is_empty() && name.strip_suffix(&zone).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-        };
-        self.net.domain.as_deref().is_some_and(inside) || self.config.kind.shared_zones().iter().copied().any(inside)
     }
 
     /// Whether an address is inside the overlay (not out on the internet).
@@ -234,11 +191,7 @@ impl Engine {
         self.profiles = configs
             .into_iter()
             .map(|config| {
-                let net = old
-                    .iter_mut()
-                    .find(|p| p.config.id == config.id)
-                    .map(|p| std::mem::take(&mut p.net))
-                    .unwrap_or_default();
+                let net = old.iter_mut().find(|p| p.config.id == config.id).map(|p| std::mem::take(&mut p.net)).unwrap_or_default();
                 Profile { config, net }
             })
             .collect();
@@ -373,95 +326,11 @@ impl Engine {
         }
     }
 
-    /// Wraps an upstream resolver's reply for the client that asked.
-    pub fn dns_reply(&self, client: SocketAddrV6, reply: &[u8]) -> Vec<u8> {
-        packet::build_udp6(self.plan.dns_server(), 53, *client.ip(), client.port(), reply)
-    }
-
-    /// Answers a DNS query, or says to forward it (`None`).
-    fn resolve(&self, name: &str, qtype: u16) -> Option<Answer> {
-        let name = name.trim_end_matches('.').to_ascii_lowercase();
-        if let Some(answer) = self.resolve_qualified(&name, qtype) {
-            return Some(answer);
-        }
-        self.resolve_on(&name)
-    }
-
-    fn resolve_qualified(&self, name: &str, _qtype: u16) -> Option<Answer> {
-        let suffix = [Kind::NetBird, Kind::Tailscale]
-            .into_iter()
-            .map(Kind::qualified_suffix)
-            .find(|s| name == *s || name.ends_with(&format!(".{s}")))?;
-        // From here on the name is ours: never leak it upstream.
-        for p in self.profiles.iter().filter(|p| p.active()) {
-            if p.config.kind.qualified_suffix() != suffix {
-                continue;
-            }
-            let zone = format!("{}.{}", p.config.label, suffix);
-            if name == zone {
-                return Some(Answer::Addrs(Vec::new()));
-            }
-            let Some(host) = name.strip_suffix(&format!(".{zone}")) else { continue };
-            let peer = p.net.peers.iter().find(|peer| p.net.short_name(peer).eq_ignore_ascii_case(host));
-            return Some(match peer.and_then(|peer| peer.v4) {
-                Some(v4) => Answer::Addrs(vec![IpAddr::V6(self.plan.synthesize(p.config.slot, v4))]),
-                None => Answer::NxDomain,
-            });
-        }
-        if name == suffix {
-            return Some(Answer::Addrs(Vec::new()));
-        }
-        Some(Answer::NxDomain)
-    }
-
-    fn resolve_on(&self, name: &str) -> Option<Answer> {
-        let named = |peer: &&Peer| peer.name.trim_end_matches('.').eq_ignore_ascii_case(name);
-        let on = || self.profiles.iter().filter(|p| p.config.mode == Mode::On && p.may_name(name));
-        if let Some(peer) = on().find_map(|p| p.native_peers().find(named)) {
-            let addrs = peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)).collect();
-            return Some(Answer::Addrs(addrs));
-        }
-        // A device the user made Qualified keeps its own name too, unless
-        // another network uses that name.
-        if let Some((p, peer)) = on().find_map(|p| p.net.peers.iter().find(named).map(|peer| (p, peer))) {
-            let addr = peer.v4.map(|v4| IpAddr::V6(self.plan.synthesize(p.config.slot, v4)));
-            return Some(Answer::Addrs(addr.into_iter().collect()));
-        }
-        None // not a known peer: the zone may also hold public names, so ask upstream
-    }
-
-    fn handle_dns(&self, pkt: &[u8], info: &packet::IpInfo) -> Option<Action> {
-        let IpAddr::V6(client_ip) = info.src else { return None };
-        if info.proto != PROTO_UDP || info.fragment.is_some() {
-            return None;
-        }
-        let udp = &pkt[info.payload_offset..];
-        if udp.len() < 8 || u16::from_be_bytes([udp[2], udp[3]]) != 53 {
-            return None;
-        }
-        let client_port = u16::from_be_bytes([udp[0], udp[1]]);
-        let udp_len = usize::from(u16::from_be_bytes([udp[4], udp[5]])).clamp(8, udp.len());
-        let msg = &udp[8..udp_len];
-        let client = SocketAddrV6::new(client_ip, client_port, 0, 0);
-        let Some(query) = dns::parse_query(msg) else {
-            return dns::refuse(msg).map(|reply| Action::ToTun(self.dns_reply(client, &reply)));
-        };
-        match self.resolve(&query.name, query.qtype) {
-            Some(answer) => {
-                let reply = dns::build_response(msg, &query, &answer, DNS_TTL);
-                Some(Action::ToTun(self.dns_reply(client, &reply)))
-            }
-            None => Some(Action::ForwardDns { query: msg.to_vec(), client }),
-        }
-    }
-
     /// Sends a packet to an On profile, fixing its source address if the OS
     /// picked another profile's (see [`snat`](crate::snat)).
     fn forward(&self, p: &Profile, pkt: &[u8]) -> Action {
         let own = if pkt[0] >> 4 == 4 { p.net.self_v4.map(IpAddr::V4) } else { p.net.self_v6.map(IpAddr::V6) };
-        let packet = own
-            .and_then(|own| self.snat.outbound(&p.config.id, pkt, own))
-            .unwrap_or_else(|| pkt.to_vec());
+        let packet = own.and_then(|own| self.snat.outbound(&p.config.id, pkt, own)).unwrap_or_else(|| pkt.to_vec());
         Action::ToNetwork { profile: p.config.id.clone(), packet }
     }
 
@@ -523,65 +392,6 @@ impl Engine {
             }
         }
         VpnConfig { mtu: self.mtu, addresses, routes, dns_servers: vec![IpAddr::V6(self.plan.dns_server())] }
-    }
-
-    /// Overlaps between On profiles, for the UI to warn about.
-    pub fn conflicts(&self) -> Vec<Conflict> {
-        let on: Vec<&Profile> = self.profiles.iter().filter(|p| p.config.mode == Mode::On).collect();
-        let mut out = Vec::new();
-        for (i, a) in on.iter().enumerate() {
-            for b in &on[i + 1..] {
-                let mut push = |reason| {
-                    out.push(Conflict { winner: a.config.id.clone(), loser: b.config.id.clone(), reason })
-                };
-                for pa in &a.net.prefixes {
-                    for pb in b.net.prefixes.iter().filter(|pb| pa.overlaps(pb)) {
-                        push(ConflictReason::Prefix { winner: *pa, loser: *pb });
-                    }
-                }
-                let mut addrs = Vec::new();
-                let undecided = |p: &Profile, peer: &Peer| p.peer_override(peer) != Some(PeerOverride::Ignore);
-                for peer in b.native_peers().filter(|peer| undecided(b, peer)) {
-                    for addr in peer.v4.map(IpAddr::V4).into_iter().chain(peer.v6.map(IpAddr::V6)) {
-                        if a.native_peers().any(|pa| pa.has_addr(addr) && undecided(a, pa)) && !addrs.contains(&addr) {
-                            addrs.push(addr);
-                        }
-                    }
-                }
-                if !addrs.is_empty() {
-                    addrs.sort();
-                    push(ConflictReason::PeerAddresses { addrs });
-                }
-            }
-        }
-        out
-    }
-
-    /// Other On profiles' devices that share an address with this peer.
-    /// Reported even if the user chose to ignore them (see
-    /// [`ProfileConfig::overrides`]).
-    pub fn collisions(&self, id: &str, peer: &Peer) -> Vec<Collision> {
-        let Some(at) = self.profiles.iter().position(|p| p.config.id == id) else { return Vec::new() };
-        let me = &self.profiles[at];
-        if me.config.mode != Mode::On || me.is_qualified(peer) {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for (i, p) in self.profiles.iter().enumerate().filter(|(i, _)| *i != at) {
-            for other in p.native_peers() {
-                let addrs: Vec<IpAddr> = other
-                    .v4
-                    .map(IpAddr::V4)
-                    .into_iter()
-                    .chain(other.v6.map(IpAddr::V6))
-                    .filter(|a| peer.has_addr(*a))
-                    .collect();
-                if !addrs.is_empty() {
-                    out.push(Collision { profile: p.config.id.clone(), peer: other.name.clone(), addrs, other_wins: i < at });
-                }
-            }
-        }
-        out
     }
 
     /// The IPv6 address a peer has (or would have) when reached as Qualified.

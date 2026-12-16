@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use meshmux::{Kind, Mode, PeerOverride};
-use meshmux_host::{ExitChoice, ProfileSpec};
+use meshmux_host::{valid_id, ExitChoice, ProfileSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -77,13 +77,17 @@ impl Store {
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
+        // They name directories, which get deleted along with the profile.
+        if let Some(p) = config.profiles.iter().find(|p| !valid_id(&p.id)) {
+            return Err(format!("{}: profile {:?} has the invalid id {:?}", path.display(), p.name, p.id));
+        }
         let store = Self { dir: dir.to_owned(), config };
         store.save()?;
         Ok(store)
     }
 
     pub fn save(&self) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir).map_err(|e| e.to_string())?;
         let path = self.dir.join("config.json");
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&self.config).expect("config serializes");

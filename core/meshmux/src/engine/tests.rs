@@ -1,6 +1,6 @@
 use super::*;
 use crate::dns::{build_query, parse_answers, TYPE_A, TYPE_AAAA};
-use crate::profile::Peer;
+use crate::profile::{Kind, Peer};
 use crate::siit::tests::{ping_v4, tcp_syn_v6};
 
 fn plan() -> AddressPlan {
@@ -92,9 +92,7 @@ fn qualified_packets_are_translated_both_ways() {
     let e = engine([Mode::Qualified, Mode::Qualified, Mode::Off]);
     let me = e.plan().synthesize(2, "100.108.0.9".parse().unwrap());
     let laptop = e.plan().synthesize(2, "100.108.0.2".parse().unwrap());
-    let Some(Action::ToNetwork { profile, packet: out }) = e.handle_tun_packet(&tcp_syn_v6(me, laptop)) else {
-        panic!()
-    };
+    let Some(Action::ToNetwork { profile, packet: out }) = e.handle_tun_packet(&tcp_syn_v6(me, laptop)) else { panic!() };
     assert_eq!(profile, "b");
     let info = packet::parse(&out).unwrap();
     assert_eq!(info.src, "100.108.0.9".parse::<IpAddr>().unwrap());
@@ -299,7 +297,10 @@ fn the_internet_is_blocked_until_the_exit_is_ready() {
     // No way around it: neither by a Qualified address nor by a route.
     let sneaky = e.plan().synthesize(2, "93.184.216.34".parse().unwrap());
     assert_eq!(e.handle_tun_packet(&tcp_syn_v6(e.plan().host_address(), sneaky)), None);
-    e.update_network("b", NetworkState { self_v4: Some("100.108.0.9".parse().unwrap()), prefixes: vec!["0.0.0.0/0".parse().unwrap()], ..Default::default() });
+    e.update_network(
+        "b",
+        NetworkState { self_v4: Some("100.108.0.9".parse().unwrap()), prefixes: vec!["0.0.0.0/0".parse().unwrap()], ..Default::default() },
+    );
     assert_eq!(e.handle_tun_packet(&ping), None);
 }
 

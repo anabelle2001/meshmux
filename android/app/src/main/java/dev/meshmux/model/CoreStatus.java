@@ -42,6 +42,11 @@ public final class CoreStatus {
             return "connected".equals(state);
         }
 
+        /** Signed in, but an admin of the network has to let this device in first. */
+        public boolean needsApproval() {
+            return "needs_approval".equals(state);
+        }
+
         public boolean needsLogin() {
             return "needs_login".equals(state);
         }

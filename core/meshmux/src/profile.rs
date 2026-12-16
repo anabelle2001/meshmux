@@ -34,6 +34,15 @@ impl Kind {
     }
 }
 
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Kind::NetBird => "netbird",
+            Kind::Tailscale => "tailscale",
+        })
+    }
+}
+
 /// How a profile is exposed to the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -50,6 +59,16 @@ pub enum Mode {
     /// On profiles claim the same address, the one listed first wins and the
     /// overlap is reported as a [`Conflict`](crate::engine::Conflict).
     On,
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Mode::Off => "off",
+            Mode::Qualified => "qualified",
+            Mode::On => "on",
+        })
+    }
 }
 
 /// What the user decided about one device of an On profile whose address is

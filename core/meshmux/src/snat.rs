@@ -131,9 +131,7 @@ fn ports(pkt: &[u8], info: &IpInfo) -> Option<(u16, u16)> {
     }
     let l4 = pkt.get(info.payload_offset..)?;
     match info.proto {
-        PROTO_TCP | PROTO_UDP if l4.len() >= 4 => {
-            Some((u16::from_be_bytes([l4[0], l4[1]]), u16::from_be_bytes([l4[2], l4[3]])))
-        }
+        PROTO_TCP | PROTO_UDP if l4.len() >= 4 => Some((u16::from_be_bytes([l4[0], l4[1]]), u16::from_be_bytes([l4[2], l4[3]]))),
         PROTO_ICMP | PROTO_ICMPV6 if l4.len() >= 8 && is_echo(info.proto, l4[0]) => {
             let id = u16::from_be_bytes([l4[4], l4[5]]);
             Some((id, id))
@@ -204,7 +202,8 @@ impl SourceNat {
     /// The address the application used for the flow this packet answers.
     fn original(&self, profile: &str, pkt: &[u8], info: &IpInfo) -> Option<IpAddr> {
         let now = Instant::now();
-        let fragment = info.fragment.map(|f| FragmentKey { profile: profile.to_owned(), proto: info.proto, src: info.src, dst: info.dst, id: f.id });
+        let fragment =
+            info.fragment.map(|f| FragmentKey { profile: profile.to_owned(), proto: info.proto, src: info.src, dst: info.dst, id: f.id });
         let Some((sport, dport)) = ports(pkt, info) else {
             return self.table.lock().unwrap().lookup_fragment(&fragment?, now);
         };
@@ -269,8 +268,8 @@ fn rewrite(pkt: &[u8], info: &IpInfo, side: Side, new: IpAddr) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packet::{IPV4_HEADER, IPV6_HEADER};
     use crate::packet::l4_checksum_ok;
+    use crate::packet::{IPV4_HEADER, IPV6_HEADER};
     use crate::siit::tests::ping_v4;
 
     fn udp_v4(src: &str, sport: u16, dst: &str, dport: u16) -> Vec<u8> {

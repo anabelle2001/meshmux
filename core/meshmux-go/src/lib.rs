@@ -25,10 +25,7 @@ pub trait EventSink: Send + Sync {
 mod ffi {
     use super::*;
     extern "C" {
-        pub fn mmgo_init(
-            on_packet: extern "C" fn(u64, *const u8, usize),
-            on_event: extern "C" fn(u64, *const c_char),
-        );
+        pub fn mmgo_init(on_packet: extern "C" fn(u64, *const u8, usize), on_event: extern "C" fn(u64, *const c_char));
         pub fn mmgo_new(config_json: *const c_char) -> u64;
         pub fn mmgo_start(handle: u64) -> c_int;
         pub fn mmgo_stop(handle: u64) -> c_int;
@@ -101,11 +98,7 @@ extern "C" fn on_event(handle: u64, json: *const c_char) {
     // SAFETY: Go passes a NUL-terminated string valid for the duration of the call.
     let text = unsafe { CStr::from_ptr(json) }.to_string_lossy();
     let Ok(event) = serde_json::from_str::<Value>(&text) else { return };
-    let target = registry()
-        .read()
-        .unwrap()
-        .get(&handle)
-        .map(|e| (e.profile.clone(), e.runtime.clone(), e.sink.clone()));
+    let target = registry().read().unwrap().get(&handle).map(|e| (e.profile.clone(), e.runtime.clone(), e.sink.clone()));
     let Some((profile, rt, sink)) = target else { return };
     if event["type"] == "network" {
         let Ok(net) = serde_json::from_value::<NetworkState>(event["network"].clone()) else { return };
@@ -156,10 +149,7 @@ impl GoBackend {
         if handle == 0 {
             return Err(last_error("creating backend"));
         }
-        registry()
-            .write()
-            .unwrap()
-            .insert(handle, Entry { profile: profile.to_owned(), runtime: Arc::downgrade(runtime), sink });
+        registry().write().unwrap().insert(handle, Entry { profile: profile.to_owned(), runtime: Arc::downgrade(runtime), sink });
         Ok(Arc::new(Self { handle }))
     }
 

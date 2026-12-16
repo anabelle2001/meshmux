@@ -61,16 +61,19 @@ fn ip_output(args: &[&str]) -> Result<String, String> {
 /// what failed is tried again.
 pub struct Interface {
     name: String,
-    mtu: Option<u16>,
     addresses: HashSet<String>,
     routes: HashSet<String>,
     captures_internet: bool,
 }
 
 impl Interface {
-    pub fn new(name: &str) -> Self {
-        release_internet(); // rules left over from a crash
-        Self { name: name.to_owned(), mtu: None, addresses: HashSet::new(), routes: HashSet::new(), captures_internet: false }
+    /// `keep_captured`: after a crash, the rules that hold internet traffic
+    /// back may still be there. Leave them, because it will be captured again.
+    pub fn new(name: &str, keep_captured: bool) -> Self {
+        if !keep_captured {
+            release_internet();
+        }
+        Self { name: name.to_owned(), addresses: HashSet::new(), routes: HashSet::new(), captures_internet: false }
     }
 
     pub fn name(&self) -> &str {
@@ -78,16 +81,13 @@ impl Interface {
     }
 
     /// Brings the interface in line with `cfg`. Returns the problems it hit;
-    /// it keeps going after one. Call again to retry.
+    /// it keeps going after one. Everything wanted is set every time, whether
+    /// or not it was before: the kernel drops routes when an address goes, and
+    /// nearly everything when the interface goes down. Call again to retry.
     pub fn apply(&mut self, cfg: &VpnConfig) -> Vec<String> {
         let mut errors = Vec::new();
         let ifname = self.name.as_str();
-        if self.mtu != Some(cfg.mtu) {
-            match ip(&["link", "set", "dev", ifname, "mtu", &cfg.mtu.to_string(), "up"]) {
-                Ok(()) => self.mtu = Some(cfg.mtu),
-                Err(e) => errors.push(e),
-            }
-        }
+        errors.extend(ip(&["link", "set", "dev", ifname, "mtu", &cfg.mtu.to_string(), "up"]).err());
 
         let addresses: HashSet<String> = cfg.addresses.iter().map(|a| format!("{}/{}", a.addr, a.prefix_len)).collect();
         sync(&mut self.addresses, &addresses, &mut errors, |a, add| {
@@ -123,11 +123,12 @@ impl Drop for Interface {
     }
 }
 
-/// Makes `have` equal to `want` with one `change` (true: add) per difference,
-/// except for those that fail.
+/// Makes `have` equal to `want`: one `change` (true: add) for everything in
+/// `want`, then one for everything that has to go. First adding, because the
+/// kernel removes an interface's routes along with its last address.
 fn sync(have: &mut HashSet<String>, want: &HashSet<String>, errors: &mut Vec<String>, change: impl Fn(&str, bool) -> Result<(), String>) {
-    let mut changes: Vec<(String, bool)> = have.difference(want).map(|x| (x.clone(), false)).collect();
-    changes.extend(want.difference(have).map(|x| (x.clone(), true)));
+    let mut changes: Vec<(String, bool)> = want.iter().map(|x| (x.clone(), true)).collect();
+    changes.extend(have.difference(want).map(|x| (x.clone(), false)));
     for (item, add) in changes {
         match change(&item, add) {
             Err(e) if add || !is_gone(&e) => errors.push(e),
@@ -167,11 +168,11 @@ fn capture_internet(ifname: &str) -> Vec<String> {
     let own = format!("{uid}-{uid}");
     let mut errors = Vec::new();
     for family in families() {
-        let route = ip(&[family, "route", "replace", "default", "dev", ifname, "table", TABLE]);
-        if let Err(e) = route {
-            // Better no internet than the wrong way out.
-            let _ = ip(&[family, "route", "replace", "unreachable", "default", "metric", "9999", "table", TABLE]);
-            errors.push(e);
+        // The first one takes over when the other is gone, because the
+        // interface is down or we crashed: better no internet than the wrong
+        // way out. A clean exit removes both.
+        for route in [&["unreachable", "default", "metric", "9999"][..], &["default", "dev", ifname]] {
+            errors.extend(ip(&[&[family, "route", "replace"], route, &["table", TABLE]].concat()).err());
         }
         let present = match ip_output(&[family, "rule", "show"]) {
             Ok(rules) => rules,
@@ -220,13 +221,16 @@ fn families() -> impl Iterator<Item = &'static str> {
 }
 
 /// Undoes [`capture_internet`]. Harmless if nothing is set up.
-fn release_internet() {
+pub fn release_internet() {
     for family in ["-4", "-6"] {
+        let shown = ip_output(&[family, "rule", "show"]).unwrap_or_default();
         // Whoever left them may have run as another user.
-        let shown = ip_output(&[family, "rule", "show", "pref", PREF_OWN]).unwrap_or_default();
-        let own = shown.split_whitespace().skip_while(|w| *w != "uidrange").nth(1).unwrap_or("0-0").to_owned();
-        for (pref, rule) in rules(&own).iter().rev() {
-            while ip(&[&[family, "rule", "del", "pref", pref], &rule[..]].concat()).is_ok() {}
+        let words: Vec<&str> = shown.split_whitespace().collect();
+        let owners = words.windows(2).filter(|w| w[0] == "uidrange").map(|w| w[1]);
+        for own in owners.chain(["0-0"]) {
+            for (pref, rule) in rules(own).iter().rev().filter(|(pref, rule)| has_rule(&shown, pref, rule)) {
+                while ip(&[&[family, "rule", "del", "pref", pref], &rule[..]].concat()).is_ok() {}
+            }
         }
         let _ = ip(&[family, "route", "flush", "table", TABLE]);
     }
@@ -316,7 +320,16 @@ mod tests {
         let set = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
         let (mut have, want) = (set(&["old", "keep"]), set(&["keep", "new", "bad"]));
         let mut errors = Vec::new();
-        sync(&mut have, &want, &mut errors, |x, _| if x == "bad" { Err(x.into()) } else { Ok(()) });
+        let order = std::cell::RefCell::new(Vec::new());
+        sync(&mut have, &want, &mut errors, |x, add| {
+            order.borrow_mut().push(add);
+            if x == "bad" {
+                Err(x.into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(order.into_inner(), [true, true, true, false], "adds first, also what is there");
         assert_eq!((&have, &errors[..]), (&set(&["keep", "new"]), &["bad".to_string()][..]));
         sync(&mut have, &want, &mut errors, |_, _| Ok(()));
         assert_eq!(have, want);
@@ -326,5 +339,81 @@ mod tests {
             _ => Ok(()),
         });
         assert_eq!(have, set(&["new"]), "what couldn't be removed is still there");
+    }
+
+    /// Which interface traffic of an ordinary user takes to `to`, if any.
+    fn way_to(to: &str) -> Option<String> {
+        let shown = ip_output(&["route", "get", to, "uid", "1000"]).ok()?;
+        shown.split_whitespace().skip_while(|w| *w != "dev").nth(1).map(Into::into)
+    }
+
+    /// Asks the real kernel. Needs a network namespace of its own:
+    /// scripts/check.sh runs it in one.
+    #[test]
+    #[ignore = "changes the network configuration"]
+    fn the_kernel_agrees() {
+        const IF: &str = "mmtest0";
+        let run = |args: &str| ip(&args.split(' ').collect::<Vec<_>>()).unwrap();
+        assert!(!ip_output(&["link"]).unwrap().contains("state UP"), "run this in a namespace of its own");
+        for args in
+            ["link add lan0 type dummy", "addr add 192.168.1.2/24 dev lan0", "link set lan0 up", "route add default via 192.168.1.1"]
+        {
+            run(args);
+        }
+        let lan = || Some("lan0".to_string());
+        let tunnel = || Some(IF.to_string());
+        let config = |address: &str, routes: &[&str]| VpnConfig {
+            mtu: 1280,
+            addresses: [(address, 32), ("fd00:1:2::1", 64)]
+                .map(|(a, prefix_len)| meshmux::InterfaceAddress { addr: a.parse().unwrap(), prefix_len })
+                .to_vec(),
+            routes: routes.iter().map(|r| r.parse().unwrap()).collect(),
+            dns_servers: vec![],
+        };
+        let overlay = ["100.108.0.0/16", "fd00:1:2::/48"];
+        let everything = ["100.108.0.0/16", "fd00:1:2::/48", "0.0.0.0/0", "::/0"];
+
+        let tun = open_tun(IF).unwrap();
+        let mut interface = Interface::new(IF, false);
+        assert_eq!(interface.apply(&config("100.108.0.1", &overlay)), [""; 0]);
+        assert_eq!((way_to("100.108.7.7"), way_to("1.1.1.1")), (tunnel(), lan()));
+        assert_eq!(interface.apply(&config("100.108.0.9", &overlay)), [""; 0]);
+        assert_eq!(way_to("100.108.7.7"), tunnel(), "another address, the same routes");
+        assert!(!ip_output(&["addr"]).unwrap().contains("100.108.0.1/32"));
+
+        let captured = config("100.108.0.9", &everything);
+        assert_eq!(interface.apply(&captured), [""; 0]);
+        assert_eq!((way_to("1.1.1.1"), way_to("2606:4700::1")), (tunnel(), tunnel()));
+        assert_eq!(way_to("192.168.1.9"), lan(), "the LAN stays direct");
+        let own = ip_output(&["route", "get", "1.1.1.1", "uid", "0"]).unwrap();
+        assert!(own.contains("dev lan0"), "what carries the tunnel stays outside it: {own}");
+
+        run("link set mmtest0 down");
+        assert_eq!(way_to("1.1.1.1"), None, "no tunnel, no internet");
+        assert_eq!(interface.apply(&captured), [""; 0]);
+        assert_eq!((way_to("1.1.1.1"), way_to("100.108.7.7"), way_to("fd00:1:2::9")), (tunnel(), tunnel(), tunnel()));
+        run("-4 rule del pref 5182");
+        assert_eq!(way_to("1.1.1.1"), lan());
+        assert_eq!(interface.apply(&captured), [""; 0]);
+        assert_eq!(way_to("1.1.1.1"), tunnel());
+
+        // A crash: the device goes, nothing is cleaned up.
+        std::mem::forget(interface);
+        drop(tun);
+        assert_eq!(way_to("1.1.1.1"), None, "still no way around it");
+        let tun = open_tun(IF).unwrap();
+        let mut interface = Interface::new(IF, true);
+        assert_eq!(way_to("1.1.1.1"), None, "nor while starting again");
+        assert_eq!(interface.apply(&captured), [""; 0]);
+        assert_eq!(way_to("1.1.1.1"), tunnel());
+
+        assert_eq!(interface.apply(&config("100.108.0.9", &overlay)), [""; 0]);
+        assert_eq!(way_to("1.1.1.1"), lan());
+        interface.apply(&captured);
+        drop(interface);
+        drop(tun);
+        let rules = ip_output(&["-4", "rule"]).unwrap() + &ip_output(&["-6", "rule"]).unwrap();
+        assert!(!rules.contains("518") && !rules.contains(TABLE), "{rules}");
+        assert_eq!(way_to("1.1.1.1"), lan());
     }
 }

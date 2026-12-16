@@ -23,7 +23,7 @@ typedef void (*mmgo_packet_fn)(uint64_t handle, const uint8_t *packet, size_t le
 
 /*
  * Something changed. `json` is a NUL-terminated UTF-8 object, one of:
- *   {"type":"state","state":"starting"|"needs_login"|"connected"|"stopped"|"error","error":"..."}
+ *   {"type":"state","state":"starting"|"needs_login"|"needs_approval"|"connected"|"stopped"|"error","error":"..."}
  *   {"type":"login_url","url":"https://...","code":"ABCD-EFGH","requested":true|false}
  *   {"type":"network","network":{
  *       "self_v4":"100.x.y.z"|null, "self_v6":"fd7a:..."|null,
@@ -34,6 +34,7 @@ typedef void (*mmgo_packet_fn)(uint64_t handle, const uint8_t *packet, size_t le
  *       "exit_nodes":[{"id":"...","name":"...","peers":["gw.netbird.cloud", ...]}, ...],
  *       "exit_node":"..."|null,
  *       "account":{"name":"alice@example.com","sso":true|false}|null}}
+ * "needs_approval": logged in, but an admin has to let the device in first.
  * "online" is null when the client can't tell. "relayed" says whether traffic
  * takes a detour through a relay server; null when not connected to the device. An exit node's "id" is what
  * mmgo_set_exit_node takes; "peers" are the devices behind it. "exit_node" is

@@ -16,6 +16,7 @@ mod config;
 mod control;
 mod net;
 mod show;
+mod status;
 mod tui;
 
 use std::net::SocketAddr;
@@ -26,7 +27,9 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 use control::Request;
 use meshmux::{Kind, Mode, PeerOverride};
+use meshmux_host::State;
 use serde_json::{json, Value};
+use status::DaemonStatus;
 
 #[derive(Parser)]
 #[command(about = "Connect several NetBird and Tailscale accounts at once")]
@@ -180,13 +183,16 @@ fn run(cli: Cli) -> Result<(), String> {
                     let _ = std::fs::remove_dir_all(dir.join("profiles").join(id));
                     println!("The device stays registered with the network until you delete it there.");
                 }
+                if matches!(req, Request::ExitNode { node: None, .. } | Request::Enable { on: false }) {
+                    net::release_internet(); // in case a crash left it blocked; needs root
+                }
                 format!("{msg}\n(meshmux isn't running; this applies when it starts)")
             }
         };
         println!("{msg}");
         Ok(())
     };
-    let status = || control::call(&socket, &Request::Status)?.ok_or_else(|| format!("meshmux isn't running (no {})", socket.display()));
+    let status = || control::status(&socket)?.ok_or_else(|| format!("meshmux isn't running (no {})", socket.display()));
     match cli.command {
         Cmd::Add { kind, label, name, hostname: host, management_url, setup_key, control_url, auth_key } => {
             let mut backend = json!({ "hostname": host.unwrap_or_else(hostname) });
@@ -214,19 +220,20 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Up => change(Request::Enable { on: true })?,
         Cmd::Down => change(Request::Enable { on: false })?,
         Cmd::Logout { profile } => change(Request::Logout { profile })?,
-        Cmd::List => match control::call(&socket, &Request::Status)? {
+        Cmd::List => match control::status(&socket)? {
             Some(s) => show::profiles(&s),
             None => {
                 for p in config::Store::open(&dir)?.config.profiles {
-                    println!("{:<12} {:<10} {:<10} {:?}", p.name, p.label, format!("{:?}", p.kind), p.mode);
+                    println!("{:<14} {:<10} {:<10} {}", p.name, p.label, p.kind, p.mode);
                 }
             }
         },
         Cmd::Status { json: true } => println!("{}", serde_json::to_string_pretty(&status()?).expect("status serializes")),
         Cmd::Status { json: false } => show::status(&status()?),
         Cmd::Login { profile } => {
-            let p = show::find_profile(&status()?, &profile)?.clone();
-            if p["mode"] != "off" && p["state"] != "connected" {
+            let s = status()?;
+            let p = s.find(&profile)?;
+            if p.mode != Mode::Off && !p.connected() {
                 control::call(&socket, &Request::Login { profile: profile.clone() })?;
             }
             login(&status, &profile)?;
@@ -275,30 +282,34 @@ fn run(cli: Cli) -> Result<(), String> {
 }
 
 /// Prints the login address and waits until the profile is connected.
-fn login(status: &dyn Fn() -> Result<Value, String>, profile: &str) -> Result<(), String> {
+fn login(status: &dyn Fn() -> Result<DaemonStatus, String>, profile: &str) -> Result<(), String> {
     let mut shown = String::new();
     loop {
         let s = status()?;
-        let p = show::find_profile(&s, profile)?;
-        if s["enabled"] == false {
+        let p = s.find(profile)?;
+        if !s.enabled {
             return Err("meshmux is off; run `meshmux up` first".into());
         }
-        match p["state"].as_str().unwrap_or("") {
-            "off" => return Err(format!("{profile} is Off; run `meshmux mode {profile} on` (or qualified) first")),
-            "connected" => {
-                println!("{} is connected ({})", p["name"].as_str().unwrap_or(profile), p["address"].as_str().unwrap_or("no address yet"));
+        match p.status.state {
+            State::Off => return Err(format!("{profile} is Off; run `meshmux mode {profile} on` (or qualified) first")),
+            State::Connected => {
+                println!("{} is connected ({})", p.name, show::or(p.status.address, "no address yet"));
                 return Ok(());
             }
-            "error" => return Err(p["error"].as_str().unwrap_or("login failed").to_string()),
+            State::Error => return Err(p.status.error.clone().unwrap_or_else(|| "login failed".into())),
+            State::NeedsApproval if shown != "approval" => {
+                println!("Logged in. An admin of the network has to approve this device.\nWaiting...");
+                shown = "approval".into();
+            }
             _ => {}
         }
-        if let Some(url) = p["login_url"].as_str().filter(|u| *u != shown) {
+        if let Some(url) = p.status.login_url.as_ref().filter(|u| **u != shown) {
             println!("Open this in a browser to log in:\n\n  {url}\n");
-            if let Some(code) = p["login_code"].as_str() {
+            if let Some(code) = &p.status.login_code {
                 println!("The page asks you to confirm this code: {code}\n");
             }
             println!("Waiting...");
-            shown = url.to_string();
+            shown = url.clone();
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -323,11 +334,7 @@ pub fn stopping() -> bool {
 
 fn redirect_stderr(path: &std::path::Path) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // SAFETY: both descriptors are valid; dup2 replaces fd 2 atomically.
     if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
         return Err(std::io::Error::last_os_error().to_string());
@@ -337,7 +344,7 @@ fn redirect_stderr(path: &std::path::Path) -> Result<(), String> {
 
 fn headless_loop(mut app: app::App, status_file: Option<PathBuf>) {
     let mut printed = 0;
-    let mut last_status = Value::Null;
+    let mut last_status = None;
     let mut last_check = Instant::now() - Duration::from_secs(10);
     while !stopping() {
         app.pump();
@@ -348,23 +355,17 @@ fn headless_loop(mut app: app::App, status_file: Option<PathBuf>) {
         if last_check.elapsed() >= Duration::from_secs(1) {
             last_check = Instant::now();
             let status = app.status();
-            if status != last_status {
-                for p in status["profiles"].as_array().into_iter().flatten() {
-                    println!(
-                        "[status] {} {} {} peers={}",
-                        p["name"].as_str().unwrap_or("?"),
-                        p["state"].as_str().unwrap_or("?"),
-                        p["address"].as_str().unwrap_or("-"),
-                        p["peers"]
-                    );
+            if last_status.as_ref() != Some(&status) {
+                for p in &status.profiles {
+                    println!("[status] {} {} {} peers={}", p.name, p.status.state, show::or(p.status.address, "-"), p.status.peers);
                 }
-                for c in status["conflicts"].as_array().into_iter().flatten() {
-                    println!("[conflict] {c}");
+                for c in &status.conflicts {
+                    println!("[conflict] {}", json!(c));
                 }
                 if let Some(path) = &status_file {
                     let _ = std::fs::write(path, serde_json::to_string_pretty(&status).unwrap());
                 }
-                last_status = status;
+                last_status = Some(status);
             }
         }
         // Keep the log from growing without bound while printing everything once.

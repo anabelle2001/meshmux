@@ -40,7 +40,9 @@ scripts/build-rust.sh    # libmeshmux_jni.so, copied with the Go lib into androi
 (cd android && ./gradlew assembleDebug)
 ```
 
-Core tests run anywhere: `cargo test --manifest-path core/Cargo.toml --workspace --all-features`.
+`scripts/check.sh` runs the linters and all quick tests. The core's own tests run
+anywhere, even without the Go library:
+`cargo test --manifest-path core/Cargo.toml --workspace --all-features`.
 
 With Nix: `nix build` (Linux package), `nix build .#checks.x86_64-linux.exit-nodes`
 (end-to-end test in virtual machines), and `scripts/vm.sh create` (a machine in

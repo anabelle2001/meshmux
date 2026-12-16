@@ -1,0 +1,64 @@
+//! What `meshmux status --json` prints and the commands read: the core's
+//! status plus what only the daemon's configuration knows.
+
+use meshmux::{Conflict, Kind, Mode};
+use meshmux_host::{Device, ExitStatus, ProfileStatus, State};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DaemonStatus {
+    /// The main switch.
+    pub enabled: bool,
+    pub profiles: Vec<Profile>,
+    pub conflicts: Vec<Conflict>,
+    pub exit_node: Option<Exit>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub label: String,
+    pub kind: Kind,
+    /// What the user chose. Kept while the main switch is off.
+    pub mode: Mode,
+    #[serde(flatten)]
+    pub status: ProfileStatus,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Exit {
+    #[serde(flatten)]
+    pub status: ExitStatus,
+    /// Why internet traffic may go out directly in spite of it.
+    pub problem: Option<String>,
+}
+
+impl DaemonStatus {
+    /// Finds a profile by label, id or name.
+    pub fn find(&self, name: &str) -> Result<&Profile, String> {
+        self.profiles
+            .iter()
+            .find(|p| p.label == name || p.status.id == name || p.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("no profile {name:?}"))
+    }
+
+    pub fn by_id(&self, id: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.status.id == id)
+    }
+
+    /// A profile's name for display.
+    pub fn name_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.by_id(id).map_or(id, |p| &p.name)
+    }
+}
+
+impl Profile {
+    pub fn connected(&self) -> bool {
+        self.status.state == State::Connected
+    }
+
+    /// Finds a device by its short or full name.
+    pub fn device(&self, name: &str) -> Option<&Device> {
+        self.status.devices.iter().find(|d| d.name == name || d.id == name)
+    }
+}

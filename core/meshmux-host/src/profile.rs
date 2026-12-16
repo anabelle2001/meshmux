@@ -45,7 +45,7 @@ pub struct ExitChoice {
 
 /// Profile ids become directory names, and those directories get deleted:
 /// nothing may point outside the state directory, or at all of it.
-pub(crate) fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

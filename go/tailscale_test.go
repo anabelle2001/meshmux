@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -92,13 +94,8 @@ func (r *recorder) lastNetwork(h uint64) *network {
 	return nil
 }
 
-// TestTailscaleDataPath runs two Tailscale instances against an in-process
-// control and DERP server and checks the packet path through the in-memory
-// TUN in both directions, plus MagicDNS on 100.100.100.100.
-func TestTailscaleDataPath(t *testing.T) {
-	if testing.Short() {
-		t.Skip("starts two tsnet nodes")
-	}
+// testControl starts an in-process control and DERP server.
+func testControl(t *testing.T) *testcontrol.Server {
 	netns.SetEnabled(false)
 	t.Cleanup(func() { netns.SetEnabled(true) })
 	t.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
@@ -113,6 +110,65 @@ func TestTailscaleDataPath(t *testing.T) {
 	control.HTTPTestServer = httptest.NewUnstartedServer(control)
 	control.HTTPTestServer.Start()
 	t.Cleanup(control.HTTPTestServer.Close)
+	return control
+}
+
+// TestTailscaleStopsAnytime stops clients at various moments of their start.
+// Afterwards they must be gone for good: their state directory may be deleted
+// or used by another client.
+func TestTailscaleStopsAnytime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts tsnet nodes")
+	}
+	control := testControl(t)
+	rec := newRecorder(t)
+	for n, after := range []time.Duration{0, 0, 200 * time.Microsecond, time.Millisecond, time.Millisecond, 2 * time.Millisecond, 10 * time.Millisecond, 300 * time.Millisecond} {
+		dir := filepath.Join(t.TempDir(), "state")
+		cfg, _ := json.Marshal(config{Kind: "tailscale", StateDir: dir, Hostname: "brief", ControlURL: control.HTTPTestServer.URL})
+		h, err := newInstance(string(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst := lookup(h)
+		if err := inst.start(); err != nil {
+			t.Fatal(err)
+		}
+		if n%2 == 1 {
+			if err := inst.login(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(after)
+		if err := inst.stop(); err != nil {
+			t.Errorf("stop after %v: %v", after, err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		rec.mu.Lock()
+		events := len(rec.events[h])
+		rec.mu.Unlock()
+		time.Sleep(200 * time.Millisecond)
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("stopped after %v, it still uses its state directory", after)
+		}
+		rec.mu.Lock()
+		if late := rec.events[h][events:]; len(late) > 0 {
+			t.Errorf("stopped after %v, it still reports %v", after, late)
+		}
+		rec.mu.Unlock()
+		freeInstance(h)
+	}
+}
+
+// TestTailscaleDataPath runs two Tailscale instances against an in-process
+// control and DERP server and checks the packet path through the in-memory
+// TUN in both directions, plus MagicDNS on 100.100.100.100.
+func TestTailscaleDataPath(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts two tsnet nodes")
+	}
+	control := testControl(t)
 
 	rec := newRecorder(t)
 	newTS := func(name string) uint64 {

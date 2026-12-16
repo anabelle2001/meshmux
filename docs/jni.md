@@ -120,7 +120,9 @@ without a connection to the device. `latency_ms` is null unless `measureLatency(
 profile in the last 20 seconds; call it every few seconds while someone is
 looking.
 
-`state` is `off`, `starting`, `needs_login`, `connected`, `stopped` or `error`.
+`state` is `off`, `starting`, `needs_login`, `needs_approval`
+(signed in, but the network's admin has to let the device in), `connected`,
+`stopped` or `error`.
 
 ## DNS in the host
 

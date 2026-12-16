@@ -186,6 +186,13 @@ pkgs.testers.runNixOSTest {
         server.succeed("systemctl start headscale")
         wait_seen_as(VIA_GATEWAY)
 
+    with subtest("nothing leaks when it crashes"):
+        client.succeed("systemctl kill -s KILL meshmux")
+        seen = set()
+        while VIA_GATEWAY not in seen:
+            seen.add(client.execute(f"curl -s --max-time 1 {INTERNET}")[1].strip())
+        assert DIRECT not in seen, seen
+
     with subtest("removed rules come back"):
         client.succeed("ip -4 rule del pref 5182")
         wait_seen_as(VIA_GATEWAY)

@@ -5,74 +5,132 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use meshmux::runtime::Runtime;
-use meshmux::{Account, Collision, Engine, ExitNode, InternetPolicy, Mode, Peer, PeerOverride, ProfileConfig};
-use serde::Serialize;
+use meshmux::{Account, Collision, Conflict, Engine, ExitNode, InternetPolicy, Mode, Peer, PeerOverride, ProfileConfig};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::profile::ExitChoice;
 
 /// One device on a profile's network, and how to reach it from here.
-#[derive(Serialize, Clone)]
-pub(crate) struct Device {
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Device {
     /// The network's own name for it; the key for overrides.
-    id: String,
+    pub id: String,
     /// Short name for display.
-    name: String,
+    pub name: String,
     /// `null` when the network can't tell.
-    online: Option<bool>,
-    relayed: Option<bool>,
+    pub online: Option<bool>,
+    pub relayed: Option<bool>,
     /// Name and addresses that work from here, given the profile's mode.
-    dns: String,
-    v4: Option<Ipv4Addr>,
-    v6: Option<Ipv6Addr>,
+    pub dns: String,
+    pub v4: Option<Ipv4Addr>,
+    pub v6: Option<Ipv6Addr>,
     /// Its addresses inside its own network, whether or not they work here.
-    network_v4: Option<Ipv4Addr>,
-    network_v6: Option<Ipv6Addr>,
+    pub network_v4: Option<Ipv4Addr>,
+    pub network_v6: Option<Ipv6Addr>,
     /// Works in every mode but Off.
-    qualified_name: String,
-    qualified_v6: Option<Ipv6Addr>,
+    pub qualified_name: String,
+    pub qualified_v6: Option<Ipv6Addr>,
     /// Whether that is the only way to reach it, by mode or by override.
-    qualified: bool,
+    pub qualified: bool,
     #[serde(rename = "override")]
-    decision: Option<PeerOverride>,
+    pub decision: Option<PeerOverride>,
     /// Round trip in milliseconds, if measured lately (see
     /// [`Controller::measure_latency`](crate::Controller::measure_latency)).
-    latency_ms: Option<f64>,
-    collisions: Vec<Collision>,
+    pub latency_ms: Option<f64>,
+    pub collisions: Vec<Collision>,
 }
 
-#[derive(Serialize, Clone, Default)]
-pub(crate) struct ProfileStatus {
+/// How a profile's client is doing.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Off,
+    Starting,
+    /// Waits for the user, with a [`ProfileStatus::login_url`] if it has one.
+    NeedsLogin,
+    /// Signed in, but the network's admin has to let this device in first.
+    NeedsApproval,
+    Connected,
+    /// Has no client at the moment, e.g. while signing out.
+    Stopped,
+    Error,
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Self::Off => "off",
+            Self::Starting => "starting",
+            Self::NeedsLogin => "needs login",
+            Self::NeedsApproval => "needs approval",
+            Self::Connected => "connected",
+            Self::Stopped => "stopped",
+            Self::Error => "error",
+        })
+    }
+}
+
+/// One profile and the network behind it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ProfileStatus {
     pub id: String,
-    pub state: String,
-    address: Option<IpAddr>,
+    pub state: State,
+    pub address: Option<IpAddr>,
     pub login_url: Option<String>,
     /// What the login page asks to compare, if the network uses codes.
     pub login_code: Option<String>,
     pub error: Option<String>,
-    peers: usize,
-    devices: Vec<Device>,
-    exit_nodes: Vec<ExitNode>,
-    account: Option<Account>,
+    pub peers: usize,
+    pub devices: Vec<Device>,
+    pub exit_nodes: Vec<ExitNode>,
+    pub account: Option<Account>,
     /// DNS zone of the network's own names, e.g. `netbird.cloud`.
-    domain: Option<String>,
+    pub domain: Option<String>,
+}
+
+/// The chosen exit node, whether or not it is in use.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ExitStatus {
+    #[serde(flatten)]
+    pub choice: ExitChoice,
+    /// For display, if the network is there to ask.
+    pub name: Option<String>,
+    /// Internet traffic is being sent into this network.
+    pub active: bool,
+    /// Internet traffic is held back until it can be.
+    pub blocked: bool,
+    /// The network still has this exit node.
+    pub offered: bool,
+}
+
+/// Everything a front end shows (docs/jni.md).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub profiles: Vec<ProfileStatus>,
+    pub conflicts: Vec<Conflict>,
+    pub exit_node: Option<ExitStatus>,
 }
 
 impl ProfileStatus {
-    pub fn new(id: &str, state: &str) -> Self {
-        Self { id: id.to_owned(), state: state.to_owned(), ..Default::default() }
+    pub(crate) fn new(id: &str, state: State) -> Self {
+        Self { id: id.to_owned(), state, ..Default::default() }
     }
 
     /// A login page works once. Forget it when it has been used or may have.
-    pub fn forget_login_page(&mut self) {
+    pub(crate) fn forget_login_page(&mut self) {
         self.login_url = None;
         self.login_code = None;
     }
 
     /// Takes in a backend's `state` or `login_url` event.
-    pub fn apply_event(&mut self, event: &Value) {
+    pub(crate) fn apply_event(&mut self, event: &Value) {
         match event["type"].as_str() {
-            Some("state") => self.set_state(event["state"].as_str().unwrap_or("error"), event["error"].as_str()),
+            Some("state") => {
+                let state = State::deserialize(&event["state"]).unwrap_or(State::Error);
+                self.set_state(state, event["error"].as_str());
+            }
             Some("login_url") => {
                 self.login_url = event["url"].as_str().filter(|u| !u.is_empty()).map(Into::into);
                 self.login_code = event["code"].as_str().map(Into::into);
@@ -81,18 +139,18 @@ impl ProfileStatus {
         }
     }
 
-    pub fn set_state(&mut self, state: &str, error: Option<&str>) {
-        self.state = state.to_owned();
+    pub(crate) fn set_state(&mut self, state: State, error: Option<&str>) {
+        self.state = state;
         self.error = error.map(Into::into);
-        if state == "connected" {
+        if state != State::NeedsLogin {
             self.forget_login_page();
         }
     }
 }
 
-/// The status document (docs/jni.md). `known` is what the controller keeps
+/// Puts the status together. `known` is what the controller keeps
 /// about each profile; the rest comes from the engine.
-pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>, exit: Option<ExitChoice>) -> Value {
+pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>, exit: Option<ExitChoice>) -> Status {
     let e = rt.engine();
     let profiles: Vec<ProfileStatus> = e
         .profiles()
@@ -112,21 +170,17 @@ pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>
             st
         })
         .collect();
-    let exit = exit.map(|c| {
-        let node = e.network(&c.profile).and_then(|n| n.exit_nodes.iter().find(|x| x.id == c.node));
-        json!({
-            "profile": c.profile,
-            "node": c.node,
-            "name": node.map(|n| n.name.clone()),
-            // Internet traffic is being sent into this network.
-            "active": e.exit_active(),
-            // Internet traffic is held back until it can be.
-            "blocked": *e.internet_policy() != InternetPolicy::Split && !e.exit_active(),
-            // The network still has this exit node.
-            "offered": node.is_some(),
-        })
+    let exit_node = exit.map(|choice| {
+        let node = e.network(&choice.profile).and_then(|n| n.exit_nodes.iter().find(|x| x.id == choice.node));
+        ExitStatus {
+            name: node.map(|n| n.name.clone()),
+            active: e.exit_active(),
+            blocked: *e.internet_policy() != InternetPolicy::Split && !e.exit_active(),
+            offered: node.is_some(),
+            choice,
+        }
     });
-    json!({ "profiles": profiles, "conflicts": e.conflicts(), "exit_node": exit })
+    Status { profiles, conflicts: e.conflicts(), exit_node }
 }
 
 fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer, latency: Option<Duration>) -> Device {

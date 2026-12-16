@@ -112,6 +112,7 @@
     <string name="state_connected">Connected</string>
     <string name="state_failed">Can\'t connect</string>
     <string name="state_connecting">Connecting…</string>
+    <string name="state_needs_approval">Waiting for the network\'s admin to approve this device</string>
     <string name="state_needs_login">Not signed in</string>
     <string name="configure">Configure</string>
     <string name="latency">%1$d ms</string>

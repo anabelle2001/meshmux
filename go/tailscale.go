@@ -160,10 +160,10 @@ func (b *tsBackend) run(ctx context.Context, srv *tsnet.Server, done chan struct
 			switch *n.State {
 			case ipn.NoState, ipn.Starting:
 				i.setState("starting")
-			case ipn.NeedsLogin, ipn.NeedsMachineAuth:
-				// NeedsMachineAuth: logged in, waiting for an admin to
-				// approve the device; there is no URL to open.
+			case ipn.NeedsLogin:
 				i.setState("needs_login")
+			case ipn.NeedsMachineAuth:
+				i.setState("needs_approval")
 			case ipn.Running:
 				i.setState("connected")
 			case ipn.Stopped:
@@ -295,7 +295,13 @@ func (b *tsBackend) halt() (*tsnet.Server, error) {
 		return nil, nil
 	}
 	cancel()
-	err := srv.Close()
+	// Close mustn't overlap with Start, nor come before it: whoever calls
+	// Start later (run, login) would bring the server to life for good.
+	// Start runs only once, so this waits for it, or settles it here.
+	var err error
+	if srv.Start() == nil {
+		err = srv.Close()
+	}
 	<-done
 	return srv, err
 }

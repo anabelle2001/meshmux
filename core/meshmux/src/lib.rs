@@ -17,7 +17,7 @@
 //!   such as `laptop.work.netbird6`, which resolve (AAAA only) to IPv6
 //!   addresses in a /64 that belongs to that profile alone. Packets are
 //!   translated to and from the network's IPv4 addresses statelessly
-//!   ([`siit`]). Qualified profiles never collide. A single device of an On
+//!   (RFC 7915). Qualified profiles never collide. A single device of an On
 //!   profile can be made Qualified too ([`PeerOverride`]).
 //!
 //! One profile of either kind may also be the device's way out to the internet
@@ -41,5 +41,5 @@ mod siit;
 mod snat;
 
 pub use addr::{AddressPlan, Prefix};
-pub use engine::{Action, Collision, Conflict, ConflictReason, ConfigError, Engine, InterfaceAddress, InternetPolicy, VpnConfig, MIN_MTU};
+pub use engine::{Action, Collision, ConfigError, Conflict, ConflictReason, Engine, InterfaceAddress, InternetPolicy, VpnConfig, MIN_MTU};
 pub use profile::{Account, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};

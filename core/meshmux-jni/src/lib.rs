@@ -4,15 +4,16 @@
 //! delivered to the Java listener from one dedicated thread, so Go and TUN
 //! threads never call into the JVM.
 
+use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use meshmux_host::{go_factory, Config, Controller, ExitChoice, ProfileSpec};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
+use meshmux_host::{go_factory, Config, Controller, ExitChoice, ProfileSpec};
 
 struct Instance {
     controller: Arc<Controller>,
@@ -87,12 +88,7 @@ fn log_stderr() {
 fn log_stderr() {}
 
 #[no_mangle]
-pub extern "system" fn Java_dev_meshmux_core_MeshMux_create(
-    mut env: JNIEnv,
-    _: JClass,
-    config: JString,
-    listener: JObject,
-) -> jlong {
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_create(mut env: JNIEnv, _: JClass, config: JString, listener: JObject) -> jlong {
     log_stderr();
     let Some(config) = read_string(&mut env, &config) else { return 0 };
     let config: Config = match serde_json::from_str(&config) {
@@ -166,7 +162,7 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_attachTun(mut env: JNIEnv, 
     // SAFETY: Java detached the descriptor, so it is ours alone.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     // SAFETY: as above.
-    if let Err(e) = unsafe { instance(handle) }.controller.runtime.attach_tun(fd) {
+    if let Err(e) = unsafe { instance(handle) }.controller.attach_tun(fd) {
         throw(&mut env, "java/lang/IllegalStateException", &format!("attachTun: {e}"));
     }
 }
@@ -174,26 +170,21 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_attachTun(mut env: JNIEnv, 
 #[no_mangle]
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_detachTun(_: JNIEnv, _: JClass, handle: jlong) {
     // SAFETY: as above.
-    unsafe { instance(handle) }.controller.runtime.detach_tun();
+    unsafe { instance(handle) }.controller.detach_tun();
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_meshmux_core_MeshMux_setUpstreamDns(
-    mut env: JNIEnv,
-    _: JClass,
-    handle: jlong,
-    servers: JObjectArray,
-) {
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_setUpstreamDns(mut env: JNIEnv, _: JClass, handle: jlong, servers: JObjectArray) {
     let len = env.get_array_length(&servers).unwrap_or(0);
     let mut list = Vec::new();
     for i in 0..len {
         let Ok(obj) = env.get_object_array_element(&servers, i) else { continue };
         if let Some(s) = read_string(&mut env, &JString::from(obj)) {
-            list.push(s);
+            list.extend(s.parse::<SocketAddr>().ok().or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53))));
         }
     }
     // SAFETY: as above.
-    unsafe { instance(handle) }.controller.set_upstream_dns(&list);
+    unsafe { instance(handle) }.controller.set_upstream_dns(list);
 }
 
 #[no_mangle]
@@ -230,7 +221,7 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_signOut(mut env: JNIEnv, _:
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_status(mut env: JNIEnv, _: JClass, handle: jlong) -> jstring {
     // SAFETY: as above.
     let status = unsafe { instance(handle) }.controller.status();
-    to_jstring(&mut env, &status.to_string())
+    to_jstring(&mut env, &serde_json::to_string(&status).unwrap_or_default())
 }
 
 /// From now on forwarded DNS queries arrive as `{"type":"dns_query","id":N,"query":"<hex>"}`.
@@ -239,7 +230,7 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_answerDnsInHost(_: JNIEnv, 
     // SAFETY: as above.
     let instance = unsafe { instance(handle) };
     let tx = Mutex::new(instance.events.lock().unwrap().clone());
-    instance.controller.runtime.set_dns_forwarder(Some(Arc::new(move |id, query: &[u8]| {
+    instance.controller.set_dns_forwarder(Some(Arc::new(move |id, query: &[u8]| {
         let hex: String = query.iter().map(|b| format!("{b:02x}")).collect();
         let _ = tx.lock().unwrap().send(format!(r#"{{"type":"dns_query","id":{id},"query":"{hex}"}}"#));
     })));
@@ -249,7 +240,7 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_answerDnsInHost(_: JNIEnv, 
 pub extern "system" fn Java_dev_meshmux_core_MeshMux_dnsAnswer(env: JNIEnv, _: JClass, handle: jlong, id: jlong, reply: JByteArray) {
     let reply = if reply.is_null() { None } else { env.convert_byte_array(&reply).ok() };
     // SAFETY: as above.
-    unsafe { instance(handle) }.controller.runtime.dns_answer(id as u64, reply.as_deref());
+    unsafe { instance(handle) }.controller.dns_answer(id as u64, reply.as_deref());
 }
 
 #[no_mangle]
@@ -266,6 +257,6 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_destroy(_: JNIEnv, _: JClas
     }
     // SAFETY: handle came from Box::into_raw in create and is destroyed once.
     let instance = unsafe { Box::from_raw(handle as *mut Instance) };
-    instance.controller.runtime.set_dns_forwarder(None); // it holds the event thread's sender
+    instance.controller.set_dns_forwarder(None); // it holds the event thread's sender
     instance.controller.shutdown();
 }

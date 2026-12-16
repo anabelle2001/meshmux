@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::Store;
+use crate::status::DaemonStatus;
 
 /// Far more than any request needs.
 const MAX_REQUEST: u64 = 64 * 1024;
@@ -29,24 +30,47 @@ const SYSTEM_SOCKET: &str = "/run/meshmux/control.sock";
 pub enum Request {
     Status,
     /// The main switch. Modes are kept while it is off.
-    Enable { on: bool },
-    Mode { profile: String, mode: Mode },
-    Add { name: String, kind: Kind, label: String, backend: Value },
-    Remove { profile: String },
+    Enable {
+        on: bool,
+    },
+    Mode {
+        profile: String,
+        mode: Mode,
+    },
+    Add {
+        name: String,
+        kind: Kind,
+        label: String,
+        backend: Value,
+    },
+    Remove {
+        profile: String,
+    },
     /// Measures round trips to all devices; they show up in the status.
     Ping,
     /// Gets a fresh login page; it shows up in the status.
-    Login { profile: String },
-    Logout { profile: String },
+    Login {
+        profile: String,
+    },
+    Logout {
+        profile: String,
+    },
     /// `node` is an exit node's name or id; `None` for a direct connection.
-    ExitNode { profile: Option<String>, node: Option<String> },
+    ExitNode {
+        profile: Option<String>,
+        node: Option<String>,
+    },
     /// `choice: None` goes back to the default.
-    Device { profile: String, device: String, choice: Option<PeerOverride> },
+    Device {
+        profile: String,
+        device: String,
+        choice: Option<PeerOverride>,
+    },
 }
 
 /// Carries out everything that only changes the configuration. `status` is the
 /// running tunnel's, if there is one. Returns a message for the user.
-pub fn apply(store: &mut Store, status: Option<&Value>, req: &Request) -> Result<String, String> {
+pub fn apply(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Result<String, String> {
     let message = match req {
         Request::Status | Request::Ping | Request::Login { .. } | Request::Logout { .. } => return Err("meshmux isn't running".into()),
         Request::Enable { on } => {
@@ -84,13 +108,11 @@ pub fn apply(store: &mut Store, status: Option<&Value>, req: &Request) -> Result
         Request::Device { profile, device, choice } => {
             let i = index(store, profile)?;
             // Accept the short name if the tunnel is up to look it up.
-            let id = status
-                .and_then(|s| s["profiles"][i]["devices"].as_array())
-                .and_then(|d| d.iter().find(|d| d["name"] == **device || d["id"] == **device))
-                .and_then(|d| d["id"].as_str())
-                .ok_or_else(|| format!("no device {device:?} in {}", store.config.profiles[i].name))?
-                .to_string();
             let p = &mut store.config.profiles[i];
+            let id = status
+                .and_then(|s| s.by_id(&p.id)?.device(device))
+                .map(|d| d.id.clone())
+                .ok_or_else(|| format!("no device {device:?} in {}", p.name))?;
             match choice {
                 Some(c) => p.overrides.insert(id.clone(), *c),
                 None => p.overrides.remove(&id),
@@ -110,15 +132,14 @@ pub fn index(store: &Store, profile: &str) -> Result<usize, String> {
     store.find(profile).ok_or_else(|| format!("no profile {profile:?}"))
 }
 
-fn find_exit_node(store: &Store, status: &Value, profile: Option<&str>, node: &str) -> Result<(ExitChoice, String), String> {
-    let only = profile.map(|p| index(store, p)).transpose()?;
+fn find_exit_node(store: &Store, status: &DaemonStatus, profile: Option<&str>, node: &str) -> Result<(ExitChoice, String), String> {
+    let only = profile.map(|p| index(store, p).map(|i| &store.config.profiles[i].id)).transpose()?;
     let mut found = Vec::new();
-    for (i, p) in store.config.profiles.iter().enumerate().filter(|(i, _)| only.map_or(true, |o| o == *i)) {
-        for x in status["profiles"][i]["exit_nodes"].as_array().into_iter().flatten() {
-            if x["id"] == *node || x["name"] == *node {
-                let choice = ExitChoice { profile: p.id.clone(), node: x["id"].as_str().unwrap_or("").into() };
-                found.push((choice, format!("{} ({})", x["name"].as_str().unwrap_or(node), p.name)));
-            }
+    for p in store.config.profiles.iter().filter(|p| only.map_or(true, |id| *id == p.id)) {
+        let offered = status.by_id(&p.id).map_or(&[][..], |s| &s.status.exit_nodes);
+        for x in offered.iter().filter(|x| x.id == node || x.name == node) {
+            let choice = ExitChoice { profile: p.id.clone(), node: x.id.clone() };
+            found.push((choice, format!("{} ({})", x.name, p.name)));
         }
     }
     match found.len() {
@@ -161,6 +182,12 @@ pub fn call(path: &Path, req: &Request) -> Result<Option<Value>, String> {
     }
 }
 
+/// The running tunnel's status. `Ok(None)` if none is running.
+pub fn status(path: &Path) -> Result<Option<DaemonStatus>, String> {
+    let reply = call(path, &Request::Status)?;
+    reply.map(serde_json::from_value).transpose().map_err(|e| format!("bad status from meshmux: {e}"))
+}
+
 /// A request and where to send the reply.
 pub type Pending = (Request, Sender<Result<Value, String>>);
 
@@ -177,7 +204,7 @@ impl Server {
             return Err(format!("meshmux is already running ({})", path.display()));
         }
         let _ = std::fs::remove_file(&path); // left over from a crash
-        // `run` set a umask that keeps others out until the next line.
+                                             // `run` set a umask that keeps others out until the next line.
         let listener = UnixListener::bind(&path).map_err(fail)?;
         // Whoever can write here controls the machine's network: owner and group only.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).map_err(fail)?;
@@ -243,22 +270,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = Store::open(&dir).unwrap();
         for label in ["work", "home"] {
-            apply(&mut s, None, &Request::Add { name: label.into(), kind: Kind::NetBird, label: label.into(), backend: json!({}) }).unwrap();
+            apply(&mut s, None, &Request::Add { name: label.into(), kind: Kind::NetBird, label: label.into(), backend: json!({}) })
+                .unwrap();
         }
         s
     }
 
-    fn status() -> Value {
-        let net = |d: &str| json!({
-            "devices": [{"id": format!("{d}.netbird.cloud"), "name": d}],
-            "exit_nodes": [{"id": "gw-id", "name": "gw"}, {"id": d, "name": d}],
+    /// Each network has one device and two exit nodes.
+    fn status(store: &Store) -> DaemonStatus {
+        let profiles = store.config.profiles.iter().zip(["nas", "pc"]).map(|(p, d)| {
+            json!({
+                "name": p.name, "label": p.label, "kind": p.kind, "mode": p.mode,
+                "id": p.id, "state": "connected", "peers": 1,
+                "devices": [{
+                    "id": format!("{d}.netbird.cloud"), "name": d, "dns": d, "qualified_name": d,
+                    "qualified": false, "collisions": [],
+                }],
+                "exit_nodes": [{"id": "gw-id", "name": "gw"}, {"id": d, "name": d}],
+            })
         });
-        json!({ "profiles": [net("nas"), net("pc")] })
+        serde_json::from_value(json!({ "enabled": true, "profiles": profiles.collect::<Vec<_>>(), "conflicts": [] })).unwrap()
     }
 
     #[test]
     fn exit_node_names_must_be_unambiguous() {
-        let (mut s, st) = (store("exit"), status());
+        let mut s = store("exit");
+        let st = status(&s);
         let req = |profile: Option<&str>, node: &str| Request::ExitNode { profile: profile.map(Into::into), node: Some(node.into()) };
         assert!(apply(&mut s, None, &req(None, "pc")).is_err(), "needs a running tunnel");
         assert!(apply(&mut s, Some(&st), &req(None, "gw")).unwrap_err().contains("--profile"));
@@ -274,7 +311,8 @@ mod tests {
 
     #[test]
     fn device_choices_are_stored_by_full_name() {
-        let (mut s, st) = (store("device"), status());
+        let mut s = store("device");
+        let st = status(&s);
         let req = |choice| Request::Device { profile: "work".into(), device: "nas".into(), choice };
         apply(&mut s, Some(&st), &req(Some(PeerOverride::Qualified))).unwrap();
         assert_eq!(s.config.profiles[0].overrides["nas.netbird.cloud"], PeerOverride::Qualified);

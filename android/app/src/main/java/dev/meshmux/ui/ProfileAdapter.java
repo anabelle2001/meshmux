@@ -255,6 +255,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         if (s == null) return c.getString(R.string.state_not_running);
         List<String> lines = new ArrayList<>();
         if (s.needsLogin()) lines.add(c.getString(R.string.state_needs_login));
+        else if (s.needsApproval()) lines.add(c.getString(R.string.state_needs_approval));
         else if (!s.connected() && s.error == null) lines.add(c.getString(R.string.state_connecting));
         if (s.loginCode != null) lines.add(c.getString(R.string.login_code, s.loginCode));
         if (s.error != null) lines.add(s.error);
