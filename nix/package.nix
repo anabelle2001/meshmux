@@ -12,6 +12,9 @@ let
     for p in ${../patches/netbird}/*.patch; do
       patch -d $out/vendor/netbird -p1 < $p
     done
+    for p in ${../patches/tailscale}/*.patch; do
+      patch -d $out/vendor/tailscale -p1 < $p
+    done
   '';
 
   clients = buildGo127Module {

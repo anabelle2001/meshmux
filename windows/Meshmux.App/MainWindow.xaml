@@ -87,6 +87,24 @@
                     <TextBlock x:Name="ProblemsText" FontSize="12" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
+
+            <!-- Exit node selector bar -->
+            <Border x:Name="ExitNodeBar" Visibility="Collapsed" Background="{StaticResource SubtleSurfaceBrush}"
+                    BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,8" Margin="0,0,0,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="260" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="ExitStatusDot" Grid.Column="0" Width="9" Height="9" VerticalAlignment="Center" Margin="0,0,9,0" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="Exit node" FontWeight="SemiBold" FontSize="12.5" />
+                        <TextBlock x:Name="ExitStatusText" FontSize="12" Opacity="0.78" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <ComboBox x:Name="ExitNodeCombo" Grid.Column="2" VerticalAlignment="Center" SelectionChanged="ExitNodeCombo_SelectionChanged" />
+                </Grid>
+            </Border>
         </StackPanel>
 
         <!-- Main two-pane workspace -->

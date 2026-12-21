@@ -78,10 +78,17 @@ mod windows {
         let socket = control::socket_path(&dir);
         match cli.command {
             Cmd::Control(command) => {
-                if control::status(&socket)?.is_none() {
+                // Allow offline `down` and `exit-node off` so an administrator
+                // can clear WFP fail-closed filters left behind after a crash.
+                let allow_offline = match &command {
+                    cli::Command::Down => true,
+                    cli::Command::ExitNode { node: Some(n), .. } => matches!(n.as_str(), "off" | "none"),
+                    _ => false,
+                };
+                if !allow_offline && control::status(&socket)?.is_none() {
                     return Err("the meshmux service isn't running; an administrator can start it with `net start meshmux`".into());
                 }
-                cli::run(command, &Host { dir: &dir, socket: &socket, hostname, release_internet: || () })
+                cli::run(command, &Host { dir: &dir, socket: &socket, hostname, release_internet: crate::net::release_internet })
             }
             Cmd::Run => daemon::run_in_console(&dir),
             Cmd::Install => service::install(),

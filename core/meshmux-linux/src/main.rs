@@ -80,7 +80,18 @@ fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         Cmd::Control(command) => {
             // Releasing needs root.
-            cli::run(command, &Host { dir: &dir, socket: &socket, hostname, release_internet: net::release_internet })?
+            cli::run(
+                command,
+                &Host {
+                    dir: &dir,
+                    socket: &socket,
+                    hostname,
+                    release_internet: || {
+                        net::release_internet();
+                        Ok(())
+                    },
+                },
+            )?
         }
         Cmd::Run { headless, ifname, upstream_dns, status_file } => {
             // The clients keep keys in the state directory; let nobody else in.

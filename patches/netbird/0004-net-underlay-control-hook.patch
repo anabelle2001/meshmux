@@ -1,0 +1,86 @@
+From: meshmux <dev@meshmux.local>
+Subject: [PATCH] client/net: allow embedding host to supply a Windows underlay socket control hook
+
+In embed/netstack mode CustomRoutingDisabled() is true and AdvancedRouting() is
+false, so NetBird leaves its outbound sockets unbound on Windows. When the host
+installs exit-node default routes on its own Wintun adapter, NetBird's control,
+relay, ICE/STUN, and WireGuard UDP sockets must still bind to the physical
+underlay interface via IP_UNICAST_IF / IPV6_UNICAST_IF without enabling
+NetBird's own system route manager.
+---
+ client/net/dial.go        | 4 ++--
+ client/net/listen.go      | 2 +-
+ client/net/net.go         | 5 +++++
+ client/net/net_windows.go | 4 ++++
+ 4 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/client/net/dial.go b/client/net/dial.go
+index 9f28a3d..682f84a 100644
+--- a/client/net/dial.go
++++ b/client/net/dial.go
+@@ -12,7 +12,7 @@ import (
+ )
+ 
+ func DialUDP(network string, laddr, raddr *net.UDPAddr) (transport.UDPConn, error) {
+-	if CustomRoutingDisabled() {
++	if CustomRoutingDisabled() && UnderlayControl == nil {
+ 		return net.DialUDP(network, laddr, raddr)
+ 	}
+ 
+@@ -47,7 +47,7 @@ func DialUDP(network string, laddr, raddr *net.UDPAddr) (transport.UDPConn, erro
+ }
+ 
+ func DialTCP(network string, laddr, raddr *net.TCPAddr) (transport.TCPConn, error) {
+-	if CustomRoutingDisabled() {
++	if CustomRoutingDisabled() && UnderlayControl == nil {
+ 		return net.DialTCP(network, laddr, raddr)
+ 	}
+ 
+diff --git a/client/net/listen.go b/client/net/listen.go
+index 8e1961f..be532a6 100644
+--- a/client/net/listen.go
++++ b/client/net/listen.go
+@@ -15,7 +15,7 @@ import (
+ // ListenUDP listens on the network address and returns a transport.UDPConn
+ // which includes support for write and close hooks.
+ func ListenUDP(network string, laddr *net.UDPAddr) (transport.UDPConn, error) {
+-	if CustomRoutingDisabled() {
++	if CustomRoutingDisabled() && UnderlayControl == nil {
+ 		return net.ListenUDP(network, laddr)
+ 	}
+ 
+diff --git a/client/net/net.go b/client/net/net.go
+index 66b1b8d..d729596 100644
+--- a/client/net/net.go
++++ b/client/net/net.go
+@@ -5,8 +5,13 @@ import (
+ 	"math/big"
+ 	"net"
+ 	"net/netip"
++	"syscall"
+ )
+ 
++// UnderlayControl, when set by an embedding host on Windows, overrides socket
++// interface binding even when NetBird's own routing manager is disabled.
++var UnderlayControl func(network, address string, c syscall.RawConn) error
++
+ func GetLastIPFromNetwork(network netip.Prefix, fromEnd int) (netip.Addr, error) {
+ 	var endIP net.IP
+ 	addr := network.Addr().AsSlice()
+diff --git a/client/net/net_windows.go b/client/net/net_windows.go
+index 13c7d82..b03b0f5 100644
+--- a/client/net/net_windows.go
++++ b/client/net/net_windows.go
+@@ -251,6 +251,10 @@ func checkDualStack(fd uintptr) bool {
+ 
+ // applyUnicastIFToSocket applies IpUnicastIf to a socket based on the destination address
+ func applyUnicastIFToSocket(network string, address string, c syscall.RawConn) error {
++	if UnderlayControl != nil {
++		return UnderlayControl(network, address, c)
++	}
++
+ 	if !AdvancedRouting() {
+ 		return nil
+ 	}
+-- 
+2.47.0

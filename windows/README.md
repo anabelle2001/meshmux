@@ -24,5 +24,5 @@ Outputs:
 
 ## Notes
 
-- Exit nodes are currently disabled on Windows (`can_use_exit_node: false`) because Windows cannot route packets per-process to prevent the clients' own traffic from looping into a default route.
+- Exit nodes use `/1` split default routes (`0.0.0.0/1`, `128.0.0.0/1`, `::/1`, `8000::/1`), explicit `IP_UNICAST_IF` / `IPV6_UNICAST_IF` underlay socket binding + pure-Go DNS resolution for `meshmux.exe`'s own traffic, and non-persistent WFP fail-closed outbound blocking (survives daemon crash, clears on reboot or `meshmux exit-node off` / `meshmux down` / `meshmux uninstall`).
 - Profile keys and `config.json` live in `C:\ProgramData\meshmux` with an administrator/SYSTEM-only ACL.

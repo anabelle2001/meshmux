@@ -23,6 +23,12 @@ public partial class MainWindow : Window
     private string? _selectedProfileId;
     private bool _pollingStarted;
     private bool _updatingMasterSwitch;
+    private bool _updatingExitNode;
+
+    private sealed record ExitOption(string? ProfileId, string? NodeId, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
     // Auto-open login page once a freshly requested login_url arrives.
     private string? _pendingLoginProfileId;
@@ -105,6 +111,7 @@ public partial class MainWindow : Window
         ServiceBanner.Visibility = Visibility.Visible;
         ServiceBannerDetail.Text = message;
         ProblemsBanner.Visibility = Visibility.Collapsed;
+        ExitNodeBar.Visibility = Visibility.Collapsed;
 
         HeaderSubtitle.Text = "Service stopped";
         _updatingMasterSwitch = true;
@@ -165,6 +172,7 @@ public partial class MainWindow : Window
         PingButton.IsEnabled = status.Enabled && connectedCount > 0;
 
         RenderBanners(status);
+        RenderExitNodeBar(status);
         RenderProfiles(status);
         RenderDevices(status);
 
@@ -728,13 +736,80 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RenderExitNodeBar(DaemonStatus status)
+    {
+        var options = new List<ExitOption> { new(null, null, "None (direct internet)") };
+        foreach (var p in status.Profiles)
+        {
+            foreach (var offer in p.ExitNodes)
+                options.Add(new ExitOption(p.Id, offer.Id, $"{offer.Name} ({p.Name})"));
+        }
+
+        if (!status.CanUseExitNode || (options.Count == 1 && status.ExitNode is null))
+        {
+            ExitNodeBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        // Include the selected exit node even if its network hasn't reported offers yet.
+        if (status.ExitNode is not null &&
+            !options.Any(o => o.ProfileId == status.ExitNode.Profile && o.NodeId == status.ExitNode.Node))
+        {
+            string label = $"{status.ExitNode.Name ?? status.ExitNode.Node} ({status.NameOf(status.ExitNode.Profile)})";
+            options.Add(new ExitOption(status.ExitNode.Profile, status.ExitNode.Node, label));
+        }
+
+        _updatingExitNode = true;
+        ExitNodeCombo.ItemsSource = options;
+        var selected = status.ExitNode is null
+            ? options[0]
+            : options.FirstOrDefault(o => o.ProfileId == status.ExitNode.Profile && o.NodeId == status.ExitNode.Node) ?? options[0];
+        ExitNodeCombo.SelectedItem = selected;
+        _updatingExitNode = false;
+
+        if (status.ExitNode is null)
+        {
+            ExitStatusDot.Fill = (Brush)FindResource("OfflineBrush");
+            ExitStatusText.Text = "Internet traffic goes out directly";
+        }
+        else if (!string.IsNullOrWhiteSpace(status.ExitNode.Problem))
+        {
+            ExitStatusDot.Fill = (Brush)FindResource("ErrorBrush");
+            ExitStatusText.Text = $"Warning: {status.ExitNode.Problem}";
+        }
+        else if (status.ExitNode.Active)
+        {
+            ExitStatusDot.Fill = (Brush)FindResource("OnlineBrush");
+            ExitStatusText.Text = $"Active — internet traffic routed via {selected.Label}";
+        }
+        else if (status.ExitNode.Blocked)
+        {
+            ExitStatusDot.Fill = (Brush)FindResource("WarningBrush");
+            ExitStatusText.Text = $"Internet blocked until {selected.Label} connects";
+        }
+        else
+        {
+            ExitStatusDot.Fill = (Brush)FindResource("WarningBrush");
+            ExitStatusText.Text = $"Waiting for {selected.Label}";
+        }
+
+        ExitNodeBar.Visibility = Visibility.Visible;
+    }
+
+    private void ExitNodeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingExitNode || ExitNodeCombo.SelectedItem is not ExitOption opt) return;
+        _ = RunCommandAsync(() => _client.SetExitNodeAsync(opt.ProfileId, opt.NodeId));
+    }
+
     private void OpenDeviceDetails(DaemonStatus status, ProfileSnapshot profile, DeviceSnapshot device)
     {
         var dlg = new DeviceWindow(status, profile, device) { Owner = this };
-        if (dlg.ShowDialog() == true && dlg.OverrideChanged)
-        {
+        if (dlg.ShowDialog() != true) return;
+        if (dlg.OverrideChanged)
             _ = RunCommandAsync(() => _client.SetDeviceOverrideAsync(profile.Id, device.Id, dlg.NewOverride));
-        }
+        else if (dlg.ExitNodeChanged)
+            _ = RunCommandAsync(() => _client.SetExitNodeAsync(dlg.NewExitProfileId, dlg.NewExitNodeId));
     }
 
     private async void AddNetwork_Click(object sender, RoutedEventArgs e)

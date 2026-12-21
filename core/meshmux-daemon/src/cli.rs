@@ -121,7 +121,7 @@ pub struct Host<'a> {
     /// What this machine is called.
     pub hostname: fn() -> String,
     /// Lets internet traffic out again if a crash left it blocked.
-    pub release_internet: fn(),
+    pub release_internet: fn() -> Result<(), String>,
 }
 
 pub fn run(command: Command, host: &Host) -> Result<(), String> {
@@ -142,7 +142,7 @@ pub fn run(command: Command, host: &Host) -> Result<(), String> {
                     println!("The device stays registered with the network until you delete it there.");
                 }
                 if matches!(req, Request::ExitNode { node: None, .. } | Request::Enable { on: false }) {
-                    (host.release_internet)(); // in case a crash left it blocked; needs root
+                    (host.release_internet)().map_err(|e| format!("{msg}, but couldn't release internet block: {e}"))?;
                 }
                 format!("{msg}\n(meshmux isn't running; this applies when it starts)")
             }

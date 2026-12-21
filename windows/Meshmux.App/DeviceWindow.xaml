@@ -44,6 +44,15 @@
                 </Grid>
             </Border>
 
+            <!-- Exit node toggle (when this device offers exit-node routing) -->
+            <Border x:Name="ExitNodeCard" Visibility="Collapsed" Background="{StaticResource SubtleSurfaceBrush}"
+                    BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,14">
+                <Grid>
+                    <TextBlock x:Name="ExitNodeText" VerticalAlignment="Center" FontSize="12.5" TextWrapping="Wrap" Margin="0,0,10,0" />
+                    <Button x:Name="ExitNodeBtn" HorizontalAlignment="Right" Click="ExitNode_Click" />
+                </Grid>
+            </Border>
+
             <Grid>
                 <TextBlock x:Name="CopiedHint" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource BrandBrush}"
                            Visibility="Collapsed" />

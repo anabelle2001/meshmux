@@ -51,12 +51,27 @@ type nbBackend struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	pokeCh  chan struct{}
-	loginCh chan struct{} // login requests, for loginAttempt
+	pokeCh   chan struct{}
+	loginCh  chan struct{} // login requests, for loginAttempt
+	rebindCh chan struct{} // underlay interface changed on Windows
 }
 
+var errNetBirdRebind = errors.New("underlay interface changed")
+
 func newNetBird(inst *instance) *nbBackend {
-	return &nbBackend{inst: inst, pokeCh: make(chan struct{}, 1), loginCh: make(chan struct{}, 1)}
+	return &nbBackend{
+		inst:     inst,
+		pokeCh:   make(chan struct{}, 1),
+		loginCh:  make(chan struct{}, 1),
+		rebindCh: make(chan struct{}, 1),
+	}
+}
+
+func (b *nbBackend) rebind() {
+	select {
+	case b.rebindCh <- struct{}{}:
+	default:
+	}
 }
 
 func (b *nbBackend) poke() {
@@ -108,6 +123,11 @@ func (b *nbBackend) run(ctx context.Context, done chan struct{}) {
 		if ctx.Err() != nil || err == nil {
 			return
 		}
+		if errors.Is(err, errNetBirdRebind) {
+			b.inst.setState("starting")
+			wait = nbRetryFirst
+			continue
+		}
 		b.inst.setError(err)
 		if nbRefused(err) {
 			return
@@ -138,6 +158,11 @@ func nbRefused(err error) bool {
 
 // connect runs one client until ctx ends. An error means it never got going.
 func (b *nbBackend) connect(ctx context.Context) error {
+	// Drain any stale rebind signal from before this attempt started.
+	select {
+	case <-b.rebindCh:
+	default:
+	}
 	i := b.inst
 	mtu := uint16(i.cfg.MTU)
 	lazy := false // connecting only on demand would leave peers' online state unknown
@@ -188,12 +213,15 @@ func (b *nbBackend) connect(ctx context.Context) error {
 		return fmt.Errorf("netbird start: %w", err)
 	}
 	i.setState("connected")
-	b.statusLoop(ctx, client)
+	rebind := b.statusLoop(ctx, client)
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := client.Stop(stopCtx); err != nil && !errors.Is(err, embed.ErrClientNotStarted) {
 		i.logf("stop: %v", err)
+	}
+	if rebind {
+		return errNetBirdRebind
 	}
 	return nil
 }
@@ -352,7 +380,7 @@ func (o *nbLoginPage) give() bool {
 
 func (o *nbLoginPage) OnLoginSuccess() {}
 
-func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
+func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) bool {
 	tick := time.NewTicker(2 * time.Second)
 	email := mobile.ReadProfileEmail(b.cfgPath()) // stored by the SSO login
 	// Since when each peer has been in "Connecting". NetBird's own timestamp
@@ -391,7 +419,9 @@ func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) {
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
+		case <-b.rebindCh:
+			return true
 		case <-tick.C:
 		case <-b.pokeCh:
 		}

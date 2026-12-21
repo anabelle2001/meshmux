@@ -28,7 +28,7 @@ pub fn run_in_console(dir: &Path) -> Result<(), String> {
 pub fn run(dir: &Path, started: impl FnOnce(), stopping: impl Fn() -> bool, log: impl Fn(&str)) -> Result<(), String> {
     security::private_dir(dir)?;
     let store = config::Store::open(dir)?;
-    let open = |_| net::open(INTERFACE).map(|(interface, device)| (Box::new(interface) as _, device));
+    let open = |keep_captured| net::open(INTERFACE, keep_captured).map(|(interface, device)| (Box::new(interface) as _, device));
     let mut app = App::start(store, dir.join("profiles"), open, None, control::socket_path(dir))?;
     started();
     while !stopping() {

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 
-use meshmux::runtime::{DnsForwarder, Runtime, TunDevice};
+use meshmux::runtime::{DnsForwarder, DnsSocketBinder, Runtime, TunDevice};
 use meshmux::{AddressPlan, Conflict, Engine, InternetPolicy, Mode, NetworkState, VpnConfig, MIN_MTU};
 use meshmux_go::EventSink;
 use serde::Deserialize;
@@ -368,6 +368,11 @@ impl Controller {
     /// See [`Runtime::set_dns_forwarder`].
     pub fn set_dns_forwarder(&self, forwarder: Option<Arc<DnsForwarder>>) {
         self.runtime.set_dns_forwarder(forwarder);
+    }
+
+    /// See [`Runtime::set_dns_socket_binder`].
+    pub fn set_dns_socket_binder(&self, binder: Option<Arc<DnsSocketBinder>>) {
+        self.runtime.set_dns_socket_binder(binder);
     }
 
     /// See [`Runtime::dns_answer`].

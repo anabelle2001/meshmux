@@ -61,6 +61,11 @@ impl Drop for Tun {
 /// the same id. For hosts whose own resolver works where a plain socket may not.
 pub type DnsForwarder = dyn Fn(u64, &[u8]) + Send + Sync;
 
+/// Configures an outbound upstream DNS socket before [`UdpSocket::connect`],
+/// e.g. binding it to the physical underlay interface so queries don't loop back
+/// into the tunnel.
+pub type DnsSocketBinder = dyn Fn(&UdpSocket, SocketAddr) -> io::Result<()> + Send + Sync;
+
 /// How long the host may take to answer before a query is forgotten.
 const PENDING_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -94,6 +99,7 @@ pub struct Runtime {
     pub stats: Stats,
     pings: Pings,
     forwarder: RwLock<Option<Arc<DnsForwarder>>>,
+    dns_socket_binder: RwLock<Option<Arc<DnsSocketBinder>>>,
     pending: Mutex<HashMap<u64, Pending>>,
     next_query: AtomicU64,
     engine: RwLock<Engine>,
@@ -110,6 +116,7 @@ impl Runtime {
             stats: Stats::default(),
             pings: Pings::default(),
             forwarder: RwLock::default(),
+            dns_socket_binder: RwLock::default(),
             pending: Mutex::default(),
             next_query: AtomicU64::new(1),
             engine: RwLock::new(engine),
@@ -144,6 +151,11 @@ impl Runtime {
     /// Lets the host answer forwarded DNS queries itself.
     pub fn set_dns_forwarder(&self, f: Option<Arc<DnsForwarder>>) {
         *self.forwarder.write().unwrap() = f;
+    }
+
+    /// Configures sockets used to ask upstream DNS servers.
+    pub fn set_dns_socket_binder(&self, binder: Option<Arc<DnsSocketBinder>>) {
+        *self.dns_socket_binder.write().unwrap() = binder;
     }
 
     /// Starts reading a TUN file descriptor. Any previous device is stopped and
@@ -280,9 +292,10 @@ impl Runtime {
             return self.dns_failed("too many lookups at once");
         }
         let servers = self.upstream_dns.read().unwrap().clone();
+        let binder = self.dns_socket_binder.read().unwrap().clone();
         let rt = Arc::downgrade(self);
         let started = thread::Builder::new().name("meshmux-dns".into()).spawn(move || {
-            let reply = ask_servers(&query, &servers, Instant::now() + DNS_TIMEOUT);
+            let reply = ask_servers(&query, &servers, binder.as_deref(), Instant::now() + DNS_TIMEOUT);
             if let Some(rt) = rt.upgrade() {
                 rt.asking.fetch_sub(1, Ordering::Relaxed);
                 match reply {
@@ -309,13 +322,13 @@ fn read_tun(rt: &Weak<Runtime>, device: &dyn TunDevice) {
     }
 }
 
-fn ask_servers(query: &[u8], servers: &[SocketAddr], deadline: Instant) -> Result<Vec<u8>, String> {
+fn ask_servers(query: &[u8], servers: &[SocketAddr], binder: Option<&DnsSocketBinder>, deadline: Instant) -> Result<Vec<u8>, String> {
     let mut problem = "no upstream servers".to_string();
     for server in servers {
         if Instant::now() >= deadline {
             break;
         }
-        match ask_server(query, *server, deadline.min(Instant::now() + DNS_SERVER_TIMEOUT)) {
+        match ask_server(query, *server, binder, deadline.min(Instant::now() + DNS_SERVER_TIMEOUT)) {
             Ok(reply) => return Ok(reply),
             Err(e) => problem = format!("{server}: {e}"),
         }
@@ -323,9 +336,12 @@ fn ask_servers(query: &[u8], servers: &[SocketAddr], deadline: Instant) -> Resul
     Err(problem)
 }
 
-fn ask_server(query: &[u8], server: SocketAddr, deadline: Instant) -> io::Result<Vec<u8>> {
+fn ask_server(query: &[u8], server: SocketAddr, binder: Option<&DnsSocketBinder>, deadline: Instant) -> io::Result<Vec<u8>> {
     let any: IpAddr = if server.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
     let sock = UdpSocket::bind((any, 0))?;
+    if let Some(bind) = binder {
+        bind(&sock, server)?;
+    }
     sock.connect(server)?;
     sock.send(query)?;
     let mut buf = vec![0u8; MAX_REPLY];
@@ -501,7 +517,7 @@ mod tests {
         });
         let start = Instant::now();
         let query = build_query(1, "example.com", TYPE_A);
-        assert!(ask_servers(&query, &[server, server], start + Duration::from_millis(100)).is_err());
+        assert!(ask_servers(&query, &[server, server], None, start + Duration::from_millis(100)).is_err());
         assert!(start.elapsed() < Duration::from_millis(350));
         noise.join().unwrap();
     }

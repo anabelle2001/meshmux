@@ -161,7 +161,11 @@ pub fn install() -> Result<(), String> {
 pub fn uninstall() -> Result<(), String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).map_err(describe)?;
     let service = match manager.open_service(NAME, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE) {
-        Err(e) if is(&e, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(()),
+        Err(e) if is(&e, ERROR_SERVICE_DOES_NOT_EXIST) => {
+            let _ = netsh(&["advfirewall", "firewall", "delete", "rule", RULE]);
+            crate::net::release_internet()?;
+            return Ok(());
+        }
         other => other.map_err(describe)?,
     };
     let state = || service.query_status().map(|s| s.current_state).map_err(describe);
@@ -178,6 +182,7 @@ pub fn uninstall() -> Result<(), String> {
     }
     service.delete().map_err(describe)?;
     let _ = netsh(&["advfirewall", "firewall", "delete", "rule", RULE]);
+    crate::net::release_internet()?;
     println!("The meshmux service is removed.");
     Ok(())
 }

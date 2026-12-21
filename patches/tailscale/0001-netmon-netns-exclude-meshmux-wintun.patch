@@ -1,0 +1,63 @@
+From: meshmux <dev@meshmux.local>
+Subject: [PATCH] netmon,netns: exclude meshmux's Wintun adapter on Windows
+
+When embedded in meshmux on Windows with an exit node active, Tailscale's
+netmon and netns (including BindToInterfaceByRoute) must skip meshmux's fixed
+Wintun adapter GUID just like Tailscale's own Wintun adapter.
+---
+ net/netmon/interfaces_windows.go | 11 +++++++++--
+ net/netns/netns_windows.go       |  3 +++
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/net/netmon/interfaces_windows.go b/net/netmon/interfaces_windows.go
+index 1a2b3c4..5d6e7f8 100644
+--- a/net/netmon/interfaces_windows.go
++++ b/net/netmon/interfaces_windows.go
+@@ -23,7 +23,11 @@ const (
+ 	fallbackInterfaceMetric = uint32(0) // Used if we cannot get the actual interface metric
+ )
+ 
+-var wintunInterfaceGUID = must.Get(windows.GUIDFromString(tsconst.WintunInterfaceGUID))
++const meshmuxWintunGUIDStr = "{8a1f0c52-6d3e-4b7a-9c41-6d6573686d78}"
++
++// MeshmuxWintunGUID is the fixed Wintun adapter GUID used by meshmux on Windows.
++var MeshmuxWintunGUID = must.Get(windows.GUIDFromString(meshmuxWintunGUIDStr))
++var wintunInterfaceGUID = must.Get(windows.GUIDFromString(tsconst.WintunInterfaceGUID))
+ 
+ func init() {
+ 	likelyHomeRouterIP = likelyHomeRouterIPWindows
+@@ -123,6 +127,9 @@ func notTailscaleInterface(iface *winipcfg.IPAdapterAddresses) bool {
+ 	if iface.IfType != winipcfg.IfTypePropVirtual {
+ 		return true
+ 	}
++	if strings.EqualFold(iface.AdapterName(), meshmuxWintunGUIDStr) {
++		return false
++	}
+ 	desc := iface.Description()
+ 	return !(strings.Contains(desc, tsconst.WintunInterfaceDesc) ||
+ 		strings.Contains(desc, tsconst.WintunInterfaceDesc0_14))
+@@ -209,7 +216,7 @@ func GetWindowsDefault(family winipcfg.AddressFamily) (*winipcfg.MibIfRow2, erro
+ 		if iface.Type == winipcfg.IfTypeSoftwareLoopback {
+ 			continue
+ 		}
+-		if iface.InterfaceGUID == wintunInterfaceGUID {
++		if iface.InterfaceGUID == wintunInterfaceGUID || iface.InterfaceGUID == MeshmuxWintunGUID {
+ 			continue
+ 		}
+ 
+diff --git a/net/netns/netns_windows.go b/net/netns/netns_windows.go
+index 2a3b4c5..6d7e8f9 100644
+--- a/net/netns/netns_windows.go
++++ b/net/netns/netns_windows.go
+@@ -138,6 +138,9 @@ func isTailscaleInterface(ifaceIdx uint32) (bool, error) {
+ 		return false, err
+ 	}
+ 
++	if iface.InterfaceGUID == netmon.MeshmuxWintunGUID {
++		return true, nil
++	}
+ 	result := iface.Type == winipcfg.IfTypePropVirtual &&
+ 		strings.Contains(iface.Description(), tsconst.WintunInterfaceDesc)
+ 	return result, nil
+-- 
+2.47.0

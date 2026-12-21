@@ -6,7 +6,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use meshmux::runtime::TunDevice;
+use meshmux::runtime::{DnsSocketBinder, TunDevice};
 use meshmux::VpnConfig;
 
 /// The tunnel's network interface.
@@ -30,6 +30,12 @@ pub trait System {
     /// Whether [`apply`](Self::apply) can send internet traffic into the
     /// tunnel without the clients' own going round in circles.
     fn can_use_exit_node(&self) -> bool;
+
+    /// Optional socket-setup hook for upstream DNS queries, so they bypass the
+    /// tunnel on platforms without process/user-based routing.
+    fn dns_socket_binder(&self) -> Option<Arc<DnsSocketBinder>> {
+        None
+    }
 }
 
 /// How problems start that let internet traffic take the wrong way.

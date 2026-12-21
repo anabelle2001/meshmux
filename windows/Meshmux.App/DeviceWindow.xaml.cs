@@ -14,6 +14,14 @@ public partial class DeviceWindow : Window
     public bool OverrideChanged { get; private set; }
     public string? NewOverride { get; private set; }
 
+    public bool ExitNodeChanged { get; private set; }
+    public string? NewExitProfileId { get; private set; }
+    public string? NewExitNodeId { get; private set; }
+
+    private string? _offerProfileId;
+    private string? _offerNodeId;
+    private bool _offerCurrentlySelected;
+
     public DeviceWindow(DaemonStatus status, ProfileSnapshot profile, DeviceSnapshot device)
     {
         InitializeComponent();
@@ -80,6 +88,24 @@ public partial class DeviceWindow : Window
                 ? $"Override: reachable only via Qualified name ({device.QualifiedName})."
                 : "Override: address collisions are ignored for this device.";
             OverrideCard.Visibility = Visibility.Visible;
+        }
+
+        if (status.CanUseExitNode)
+        {
+            var offer = profile.ExitNodes.FirstOrDefault(x => x.Peers.Contains(device.Id));
+            if (offer is not null)
+            {
+                _offerProfileId = profile.Id;
+                _offerNodeId = offer.Id;
+                _offerCurrentlySelected = status.ExitNode is not null
+                    && status.ExitNode.Profile == profile.Id
+                    && status.ExitNode.Node == offer.Id;
+                ExitNodeText.Text = _offerCurrentlySelected
+                    ? "Internet traffic is currently routed through this exit node."
+                    : "This device offers exit-node routing for internet traffic.";
+                ExitNodeBtn.Content = _offerCurrentlySelected ? "Stop using exit node" : "Use as exit node";
+                ExitNodeCard.Visibility = Visibility.Visible;
+            }
         }
     }
 
@@ -152,6 +178,22 @@ public partial class DeviceWindow : Window
     {
         OverrideChanged = true;
         NewOverride = null;
+        DialogResult = true;
+    }
+
+    private void ExitNode_Click(object sender, RoutedEventArgs e)
+    {
+        ExitNodeChanged = true;
+        if (_offerCurrentlySelected)
+        {
+            NewExitProfileId = null;
+            NewExitNodeId = null;
+        }
+        else
+        {
+            NewExitProfileId = _offerProfileId;
+            NewExitNodeId = _offerNodeId;
+        }
         DialogResult = true;
     }
 

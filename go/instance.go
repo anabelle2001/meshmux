@@ -110,6 +110,7 @@ var debug bool
 func initProcess() {
 	debug = os.Getenv("MESHMUX_GO_DEBUG") == "1"
 	log.SetPrefix("meshmux-go: ")
+	initUnderlay()
 	initNetBirdProcess()
 }
 

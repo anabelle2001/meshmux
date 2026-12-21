@@ -76,6 +76,7 @@ impl App {
             }),
         )?;
         let (system, device) = open(store.uses_exit_node())?;
+        controller.set_dns_socket_binder(system.dns_socket_binder());
         controller.attach_device(device).map_err(|e| e.to_string())?;
         let dns: Vec<IpAddr> = controller.vpn_config().dns_servers;
         let upstream = match upstream {
