@@ -37,6 +37,7 @@ AGP 9.1.1 / Gradle 9.6.1 / compileSdk 37. Java 17 source level.
 | `ui/MainActivity.java` | Profile list (mode toggle, reorder by drag or arrows, conflict banner, login button). Starts the service (after VPN consent) when any profile is not Off, stops it when all are Off. Polls `status()` every 2 s while visible. |
 | `service/SystemVpn.java` | Detects Android's "Block connections without VPN" and opens VPN settings. |
 | `ui/DeviceMenu.java` | One device: addresses, collision popup (Ignore / Use Qualified), use as exit node. |
+| `ui/Browser.java` | Opens login pages: a throwaway in-app tab, or the browser app if chosen in Settings. |
 | `ui/EditProfileActivity.java` | Add/edit/delete a profile. |
 
 ## Android's own VPN switches

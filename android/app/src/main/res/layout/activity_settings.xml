@@ -81,6 +81,23 @@
 
             <TextView
                 style="@style/SettingsHeading"
+                android:text="@string/signing_in" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/login_browser_app"
+                style="@style/SettingsRow"
+                android:text="@string/login_browser_app" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="@dimen/title_inset"
+                android:text="@string/login_browser_app_help"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                style="@style/SettingsHeading"
                 android:text="@string/troubleshooting" />
 
             <TextView

@@ -13,12 +13,13 @@ import androidx.appcompat.app.AppCompatDelegate;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.slider.Slider;
 
 import dev.meshmux.BuildInfo;
 import dev.meshmux.R;
 
-/** How the app looks, and where to find out what it's doing. */
+/** How the app looks, where login pages open, and where to find out what it's doing. */
 public final class SettingsActivity extends BaseActivity {
     private static final int[] COLORS = {
             0xFF1B6EF3, 0xFF6750A4, 0xFFB3396F, 0xFFC0392B, 0xFFD2691E, 0xFF8A7000, 0xFF2E7D32, 0xFF5F6368,
@@ -48,6 +49,10 @@ public final class SettingsActivity extends BaseActivity {
         boolean colors = Look.canChangeColors();
         findViewById(R.id.colors_unavailable).setVisibility(colors ? View.GONE : View.VISIBLE);
         if (colors) showColors();
+
+        MaterialSwitch browserApp = findViewById(R.id.login_browser_app);
+        browserApp.setChecked(Browser.loginInBrowserApp(this));
+        browserApp.setOnCheckedChangeListener((v, on) -> Browser.setLoginInBrowserApp(this, on));
 
         findViewById(R.id.logs).setOnClickListener(v -> startActivity(new Intent(this, LogsActivity.class)));
         findViewById(R.id.connection_check).setOnClickListener(

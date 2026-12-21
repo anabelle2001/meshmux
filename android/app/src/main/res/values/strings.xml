@@ -183,6 +183,9 @@
     <string name="color_custom_title">Custom color</string>
     <string name="hue">Hue</string>
     <string name="use_color">Use</string>
+    <string name="signing_in">Signing in</string>
+    <string name="login_browser_app">Use external browser</string>
+    <string name="login_browser_app_help">Opens login pages in your browser app, with the accounts you\'re already signed in to there. When off, they open in a tab inside meshmux.</string>
     <string name="troubleshooting">Troubleshooting</string>
     <string name="version">Version %1$s</string>
 
