@@ -1,4 +1,4 @@
-//! A threaded driver that connects an [`Engine`] to a TUN file descriptor,
+//! A threaded driver that connects an [`Engine`] to a TUN device,
 //! the backends, and an upstream DNS resolver.
 //!
 //! The host must make sure the sockets this module and the backends open don't
@@ -6,11 +6,8 @@
 //! app itself from its own VPN (`VpnService.Builder.addDisallowedApplication`).
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread;
@@ -19,6 +16,11 @@ use std::time::{Duration, Instant};
 use crate::engine::{Action, Engine};
 use crate::packet::{self, PROTO_TCP};
 use crate::ping::Pings;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::FdTun;
 
 /// One overlay network client.
 pub trait Backend: Send + Sync {
@@ -36,12 +38,23 @@ const MAX_FORWARDED: usize = 128;
 /// The largest reply that fits a UDP packet.
 const MAX_REPLY: usize = 65_535 - 8;
 
-/// The TUN device, and the thread reading it.
-struct Tun {
-    device: Arc<File>,
-    /// Closing it, by dropping the `Tun`, wakes the thread so it ends. That
-    /// closes the device.
-    _running: UnixStream,
+/// Whole IP packets in and out of the host's network stack.
+pub trait TunDevice: Send + Sync {
+    /// Waits for a packet from the host. After an error it isn't called again.
+    fn read(&self, buf: &mut [u8]) -> io::Result<usize>;
+    /// Gives the host a packet, or drops it if that would block.
+    fn write(&self, packet: &[u8]);
+    /// Makes [`read`](Self::read) fail, also if it is waiting right now.
+    fn stop(&self);
+}
+
+/// The TUN device in use. Dropping it ends the thread that reads it.
+struct Tun(Arc<dyn TunDevice>);
+
+impl Drop for Tun {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 /// Hands a DNS query to the host, which must call [`Runtime::dns_answer`] with
@@ -133,20 +146,18 @@ impl Runtime {
         *self.forwarder.write().unwrap() = f;
     }
 
-    /// Starts reading a TUN device. Any previous one is stopped and closed.
-    pub fn attach_tun(self: &Arc<Self>, fd: OwnedFd) -> io::Result<()> {
-        // SAFETY: fcntl on a descriptor we own; failure is reported.
-        unsafe {
-            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-            if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        let device = Arc::new(File::from(fd));
-        let (running, stopped) = UnixStream::pair()?;
+    /// Starts reading a TUN file descriptor. Any previous device is stopped and
+    /// closed.
+    #[cfg(unix)]
+    pub fn attach_tun(self: &Arc<Self>, fd: std::os::fd::OwnedFd) -> io::Result<()> {
+        self.attach_device(Arc::new(FdTun::new(fd)?))
+    }
+
+    /// The same for a device of another kind.
+    pub fn attach_device(self: &Arc<Self>, device: Arc<dyn TunDevice>) -> io::Result<()> {
         let (rt, reader) = (Arc::downgrade(self), device.clone());
-        thread::Builder::new().name("meshmux-tun".into()).spawn(move || read_tun(&rt, &reader, &stopped))?;
-        *self.tun.write().unwrap() = Some(Tun { device, _running: running });
+        thread::Builder::new().name("meshmux-tun".into()).spawn(move || read_tun(&rt, &*reader))?;
+        *self.tun.write().unwrap() = Some(Tun(device));
         Ok(())
     }
 
@@ -201,8 +212,7 @@ impl Runtime {
 
     fn write_tun(&self, pkt: &[u8]) {
         if let Some(tun) = self.tun.read().unwrap().as_ref() {
-            // A full or closing device drops packets, like any network.
-            let _ = (&*tun.device).write(pkt);
+            tun.0.write(pkt);
         }
     }
 
@@ -288,31 +298,13 @@ impl Runtime {
     }
 }
 
-/// Reads the TUN device until the other end of `stopped` closes, or the
-/// device or the runtime goes away.
-fn read_tun(rt: &Weak<Runtime>, mut device: &File, stopped: &UnixStream) {
-    let poll = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    let mut fds = [poll(device.as_raw_fd()), poll(stopped.as_raw_fd())];
+/// Reads the TUN device until it stops or the runtime goes away.
+fn read_tun(rt: &Weak<Runtime>, device: &dyn TunDevice) {
     let mut buf = vec![0u8; 65535];
-    loop {
-        // SAFETY: fds is a valid array of two.
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return;
-        }
-        if fds[1].revents != 0 || fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            return;
-        }
-        match device.read(&mut buf) {
-            Ok(0) => return,
-            Ok(n) => match rt.upgrade() {
-                Some(rt) => rt.handle_tun_packet(&buf[..n]),
-                None => return,
-            },
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
-            Err(_) => return,
+    while let Ok(n) = device.read(&mut buf) {
+        match rt.upgrade() {
+            Some(rt) => rt.handle_tun_packet(&buf[..n]),
+            None => return,
         }
     }
 }
@@ -352,14 +344,17 @@ fn ask_server(query: &[u8], server: SocketAddr, deadline: Instant) -> io::Result
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::addr::AddressPlan;
     use crate::dns::{build_query, parse_answers, TYPE_A};
     use crate::packet::{build_udp6, IPV6_HEADER};
     use crate::profile::{Kind, Mode, NetworkState, Peer, ProfileConfig};
-    use std::os::fd::FromRawFd;
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
 
     struct Recorder(Mutex<Vec<Vec<u8>>>);
     impl Backend for Recorder {

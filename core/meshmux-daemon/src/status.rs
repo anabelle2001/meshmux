@@ -17,6 +17,13 @@ pub struct DaemonStatus {
     /// What couldn't be set up on this machine. It is tried again.
     #[serde(default)]
     pub problems: Vec<String>,
+    /// Whether an exit node can be used on this system.
+    #[serde(default = "yes")]
+    pub can_use_exit_node: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -26,6 +33,10 @@ pub struct Profile {
     pub kind: Kind,
     /// What the user chose. Kept while the main switch is off.
     pub mode: Mode,
+    /// How many login pages have been asked for and given out. After a
+    /// `login` request, `login_url` is a fresh page once this has gone up.
+    #[serde(default)]
+    pub login_pages: u64,
     #[serde(flatten)]
     pub status: ProfileStatus,
 }

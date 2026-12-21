@@ -1,0 +1,21 @@
+[package]
+name = "meshmux-setup"
+version = "0.3.4"
+edition = "2021"
+description = "Windows 11 installer and uninstaller for meshmux"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

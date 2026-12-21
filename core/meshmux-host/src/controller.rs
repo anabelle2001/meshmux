@@ -12,13 +12,11 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 
-use meshmux::runtime::{DnsForwarder, Runtime};
+use meshmux::runtime::{DnsForwarder, Runtime, TunDevice};
 use meshmux::{AddressPlan, Conflict, Engine, InternetPolicy, Mode, NetworkState, VpnConfig, MIN_MTU};
 use meshmux_go::EventSink;
 use serde::Deserialize;
@@ -42,6 +40,15 @@ pub struct Config {
 
 fn yes() -> bool {
     true
+}
+
+/// Creates a directory, and those it is in, that others can't read. On Windows
+/// it gets the permissions of the one it is in, which the service restricts.
+pub fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(dir)
 }
 
 fn default_mtu() -> u16 {
@@ -265,10 +272,7 @@ impl Controller {
         };
         let config = self.backend_config(&spec);
         let sink = Arc::new(Sink { controller: self.me.clone(), generation });
-        let created = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700) // it will hold the network identity
-            .create(&dir)
+        let created = create_private_dir(&dir) // it will hold the network identity
             .map_err(|e| format!("creating state dir: {e}"))
             .and_then(|_| (self.factory)(&self.runtime, id, &config, sink));
         let started = created.and_then(|backend| {
@@ -341,8 +345,14 @@ impl Controller {
     }
 
     /// See [`Runtime::attach_tun`].
-    pub fn attach_tun(&self, fd: OwnedFd) -> std::io::Result<()> {
+    #[cfg(unix)]
+    pub fn attach_tun(&self, fd: std::os::fd::OwnedFd) -> std::io::Result<()> {
         self.runtime.attach_tun(fd)
+    }
+
+    /// See [`Runtime::attach_device`].
+    pub fn attach_device(&self, device: Arc<dyn TunDevice>) -> std::io::Result<()> {
+        self.runtime.attach_device(device)
     }
 
     /// See [`Runtime::detach_tun`].

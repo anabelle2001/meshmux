@@ -1,25 +1,26 @@
-//! The running daemon, shared by the TUI and headless mode.
+//! The running daemon.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use meshmux::runtime::TunDevice;
 use meshmux::{Mode, MIN_MTU};
 use meshmux_host::{go_factory, Config as HostConfig, Controller, ExitChoice, SignOut};
 use serde_json::{json, Value};
 
 use crate::config::Store;
 use crate::control::{self, Request, Server};
-use crate::net::{self, Interface};
 use crate::status::{DaemonStatus, Exit, Profile};
+use crate::system::{System, INTERNET_PROBLEM};
 
 pub struct App {
     pub store: Store,
     pub controller: Arc<Controller>,
-    interface: Interface,
+    system: Box<dyn System>,
     server: Server,
     events: Receiver<Value>,
     /// What is wrong with the interface, and when that was last looked at.
@@ -31,6 +32,8 @@ pub struct App {
     exit_node: Option<ExitChoice>,
     /// The sign-out of a profile that is being removed.
     removing: Option<SignOut>,
+    /// See [`Profile::login_pages`], by profile id.
+    login_pages: HashMap<String, u64>,
     /// Recent notable events, newest last.
     pub log: VecDeque<String>,
     /// A page the user asked for, for the TUI to open.
@@ -50,10 +53,13 @@ enum Upstream {
 const CHECK: Duration = Duration::from_secs(10);
 
 impl App {
+    /// `open` makes the tunnel's interface. It is told whether internet traffic
+    /// will go through an exit node, in which case blocks left over from a
+    /// crash should stay in place.
     pub fn start(
         store: Store,
         state_dir: PathBuf,
-        ifname: &str,
+        open: impl FnOnce(bool) -> Result<(Box<dyn System>, Arc<dyn TunDevice>), String>,
         upstream: Option<Vec<SocketAddr>>,
         socket: PathBuf,
     ) -> Result<Self, String> {
@@ -62,15 +68,15 @@ impl App {
         let (tx, events) = channel();
         let tx = Mutex::new(tx);
         let controller = Controller::new(
-            // glibc doesn't hide AAAA answers the way Android's resolver does.
+            // Desktop systems don't hide AAAA answers the way Android's resolver does.
             HostConfig { ula_prefix: store.config.ula_prefix.clone(), mtu: MIN_MTU, state_dir, aaaa_hint_route: false },
             go_factory(),
             Box::new(move |event| {
                 let _ = tx.lock().unwrap().send(event);
             }),
         )?;
-        let fd = net::open_tun(ifname).map_err(|e| format!("opening TUN {ifname}: {e} (needs CAP_NET_ADMIN)"))?;
-        controller.attach_tun(fd).map_err(|e| e.to_string())?;
+        let (system, device) = open(store.uses_exit_node())?;
+        controller.attach_device(device).map_err(|e| e.to_string())?;
         let dns: Vec<IpAddr> = controller.vpn_config().dns_servers;
         let upstream = match upstream {
             Some(servers) => {
@@ -80,11 +86,10 @@ impl App {
             None => Upstream::System(Vec::new()),
         };
 
-        let interface = Interface::new(ifname, store.uses_exit_node());
         let mut app = Self {
             store,
             controller,
-            interface,
+            system,
             server,
             events,
             problems: Vec::new(),
@@ -93,10 +98,12 @@ impl App {
             upstream,
             exit_node: None,
             removing: None,
+            login_pages: HashMap::new(),
             log: VecDeque::new(),
             login_page: None,
         };
-        app.note(format!("TUN {ifname} up; DNS {}", dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")));
+        let name = app.system.name().to_owned();
+        app.note(format!("TUN {name} up; DNS {}", dns.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")));
         app.update_upstream();
         if app.store.uses_exit_node() {
             // Until the clients have been started and the real policy is known.
@@ -109,7 +116,7 @@ impl App {
     }
 
     pub fn interface_name(&self) -> &str {
-        self.interface.name()
+        self.system.name()
     }
 
     pub fn note(&mut self, msg: String) {
@@ -137,7 +144,7 @@ impl App {
 
     fn update_upstream(&mut self) {
         let Upstream::System(current) = &mut self.upstream else { return };
-        let servers = net::system_resolvers(&self.controller.vpn_config().dns_servers);
+        let servers = self.system.resolvers(&self.controller.vpn_config().dns_servers);
         if servers != *current {
             *current = servers.clone();
             self.note(format!("upstream DNS {servers:?}"));
@@ -146,19 +153,19 @@ impl App {
     }
 
     fn apply_network(&mut self) {
-        match self.interface.reopen() {
+        match self.system.reopen() {
             Ok(None) => {}
             Ok(Some(tun)) => {
-                self.note(format!("{} was deleted; made a new one", self.interface.name()));
+                self.note(format!("{} was deleted; made a new one", self.system.name()));
                 self.dns_domains.clear();
-                if let Err(e) = self.controller.attach_tun(tun) {
+                if let Err(e) = self.controller.attach_device(tun) {
                     self.note(e.to_string());
                 }
             }
-            Err(e) => self.note(format!("{} was deleted: {e}", self.interface.name())),
+            Err(e) => self.note(format!("{} was deleted: {e}", self.system.name())),
         }
         let cfg = self.controller.vpn_config();
-        let mut problems = self.interface.apply(&cfg);
+        let mut problems = self.system.apply(&cfg);
         problems.extend(self.apply_dns(&cfg.dns_servers));
         if problems != self.problems {
             problems.iter().for_each(|e| self.note(e.clone()));
@@ -181,9 +188,9 @@ impl App {
         if domains == self.dns_domains {
             return None;
         }
-        match net::configure_resolved(self.interface.name(), servers, &domains) {
+        match self.system.split_dns(servers, &domains) {
             Some(Err(e)) => return Some(format!("couldn't set up split DNS: {e}")),
-            Some(Ok(())) => self.note(format!("systemd-resolved: {} -> {:?}", self.interface.name(), domains)),
+            Some(Ok(())) => self.note(format!("split DNS: {} -> {:?}", self.system.name(), domains)),
             None => {}
         }
         self.dns_domains = domains;
@@ -237,6 +244,7 @@ impl App {
                             let code = e["code"].as_str().map(|c| format!(" (code {c})")).unwrap_or_default();
                             self.note(format!("{name}: log in at {url}{code}"));
                             if e["requested"] == true {
+                                *self.login_pages.entry(event["id"].as_str().unwrap_or("").to_owned()).or_default() += 1;
                                 self.login_page = Some(url.to_string());
                             }
                         }
@@ -272,6 +280,9 @@ impl App {
             let id = self.store.config.profiles[self.store.find(profile)?].id.clone();
             return self.controller.login(&id).map(|_| json!("getting a login page"));
         }
+        if matches!(req, Request::ExitNode { node: Some(_), .. }) && !self.system.can_use_exit_node() {
+            return Err("exit nodes don't work on this system yet".into());
+        }
         let removed = match req {
             Request::Remove { profile } => Some(self.store.config.profiles[self.store.find(profile)?].id.clone()),
             _ => None,
@@ -294,7 +305,7 @@ impl App {
 
     /// Why internet traffic may take the wrong way, if it may.
     fn internet_problem(&self) -> Option<&String> {
-        self.problems.iter().find(|p| p.starts_with(net::INTERNET_PROBLEM))
+        self.problems.iter().find(|p| p.starts_with(INTERNET_PROBLEM))
     }
 
     /// [`App::handle`] for the TUI: problems go to the event log.
@@ -324,13 +335,8 @@ impl App {
         if to < 0 || to >= len {
             return index;
         }
-        self.store.config.profiles.swap(index, to as usize);
-        if let Err(e) = self.store.save() {
-            self.store.config.profiles.swap(index, to as usize);
-            self.note(e);
-            return index;
-        }
-        self.apply_profiles();
+        let Some(profile) = self.store.config.profiles.get(index).map(|p| p.id.clone()) else { return index };
+        self.request(Request::Move { profile, up: delta < 0 });
         to as usize
     }
 
@@ -342,6 +348,7 @@ impl App {
             label: p.label.clone(),
             kind: p.kind,
             mode: p.mode,
+            login_pages: self.login_pages.get(&p.id).copied().unwrap_or(0),
             status: core.profiles.iter().find(|s| s.id == p.id).cloned().unwrap_or_default(),
         });
         DaemonStatus {
@@ -349,6 +356,7 @@ impl App {
             profiles: profiles.collect(),
             conflicts: core.conflicts,
             problems: self.problems.clone(),
+            can_use_exit_node: self.system.can_use_exit_node(),
             exit_node: core.exit_node.map(|status| Exit { status, problem: self.internet_problem().cloned() }),
         }
     }

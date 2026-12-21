@@ -1,0 +1,42 @@
+<Application x:Class="Meshmux.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ThemeMode="System"
+             ShutdownMode="OnExplicitShutdown">
+    <Application.Resources>
+        <ResourceDictionary>
+            <SolidColorBrush x:Key="BrandBrush" Color="#2E6B5E" />
+            <SolidColorBrush x:Key="BrandDarkBrush" Color="#1F4A41" />
+            <SolidColorBrush x:Key="BrandSoftBrush" Color="#222E6B5E" />
+            <SolidColorBrush x:Key="OnlineBrush" Color="#2EA043" />
+            <SolidColorBrush x:Key="WarningBrush" Color="#D99B00" />
+            <SolidColorBrush x:Key="ErrorBrush" Color="#D13438" />
+            <SolidColorBrush x:Key="OfflineBrush" Color="#8A8F98" />
+            <SolidColorBrush x:Key="CardBorderBrush" Color="#26808080" />
+            <SolidColorBrush x:Key="CardHoverBrush" Color="#12808080" />
+            <SolidColorBrush x:Key="SubtleSurfaceBrush" Color="#0F808080" />
+            <SolidColorBrush x:Key="WarnSurfaceBrush" Color="#22F2B200" />
+            <SolidColorBrush x:Key="ErrorSurfaceBrush" Color="#1FD13438" />
+
+            <!-- Mode pill button -->
+            <Style x:Key="ModePillButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Setter Property="Padding" Value="10,4" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Cursor" Value="Hand" />
+            </Style>
+
+            <!-- Compact icon/action button -->
+            <Style x:Key="SubtleIconButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Setter Property="Padding" Value="6,3" />
+                <Setter Property="MinWidth" Value="28" />
+                <Setter Property="MinHeight" Value="26" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="Cursor" Value="Hand" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

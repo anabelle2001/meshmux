@@ -5,6 +5,5 @@ mod dns;
 mod routing;
 mod tun;
 
-pub use dns::{configure_resolved, system_resolvers};
-pub use routing::{release_internet, Interface, INTERNET_PROBLEM};
+pub use routing::{release_internet, Interface};
 pub use tun::open_tun;

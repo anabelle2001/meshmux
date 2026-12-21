@@ -13,10 +13,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::app::App;
-use crate::control::Request;
-use crate::show;
-use crate::status::DaemonStatus;
+use meshmux_daemon::control::Request;
+use meshmux_daemon::status::DaemonStatus;
+use meshmux_daemon::{show, App};
 
 const PING_EVERY: Duration = Duration::from_secs(5);
 

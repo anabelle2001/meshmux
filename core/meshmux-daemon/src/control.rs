@@ -1,9 +1,8 @@
-//! Controlling a running `meshmux run` from other processes: one JSON request
-//! and one JSON reply per connection on a Unix socket.
+//! Controlling the running daemon from other processes: one JSON request and
+//! one JSON reply, each on a line, per connection on a Unix socket or a named
+//! pipe.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -18,12 +17,19 @@ use serde_json::{json, Value};
 use crate::config::Store;
 use crate::status::DaemonStatus;
 
+#[cfg(unix)]
+#[path = "control/unix.rs"]
+mod transport;
+#[cfg(windows)]
+#[path = "control/windows.rs"]
+mod transport;
+
+pub use transport::socket_path;
+use transport::{connect, Listener, Stream};
+
 /// Far more than any request needs.
 const MAX_REQUEST: u64 = 64 * 1024;
 const MAX_CONNECTIONS: usize = 32;
-
-/// Where the NixOS module (and any other system service) puts the socket.
-const SYSTEM_SOCKET: &str = "/run/meshmux/control.sock";
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -45,6 +51,17 @@ pub enum Request {
     },
     Remove {
         profile: String,
+    },
+    /// What the profile is called here.
+    Rename {
+        profile: String,
+        name: String,
+        label: String,
+    },
+    /// Changes a profile's place in the priority order.
+    Move {
+        profile: String,
+        up: bool,
     },
     /// Measures round trips to all devices; they show up in the status.
     Ping,
@@ -105,6 +122,19 @@ fn change(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Re
             }
             format!("removed {}", p.name)
         }
+        Request::Rename { profile, name, label } => {
+            let i = store.find(profile)?;
+            store.rename(i, name.clone(), label.clone())?;
+            format!("it is now called {name} (label {label})")
+        }
+        Request::Move { profile, up } => {
+            let i = store.find(profile)?;
+            let to = if *up { i.checked_sub(1) } else { Some(i + 1).filter(|to| *to < store.config.profiles.len()) };
+            if let Some(to) = to {
+                store.config.profiles.swap(i, to);
+            }
+            format!("the order is now {}", store.config.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
+        }
         Request::ExitNode { node: None, .. } => {
             store.config.exit_node = None;
             "no exit node: internet traffic goes out directly".into()
@@ -155,32 +185,17 @@ fn find_exit_node(store: &Store, status: &DaemonStatus, profile: Option<&str>, n
     }
 }
 
-/// `$MESHMUX_SOCKET`, else the one next to the configuration, else the system
-/// service's if it exists.
-pub fn socket_path(dir: &Path) -> PathBuf {
-    if let Some(p) = std::env::var_os("MESHMUX_SOCKET") {
-        return p.into();
-    }
-    let own = dir.join("control.sock");
-    let system = PathBuf::from(SYSTEM_SOCKET);
-    if !own.exists() && system.exists() {
-        return system;
-    }
-    own
-}
-
 /// Sends a request to the running tunnel. `Ok(None)` if none is running.
 pub fn call(path: &Path, req: &Request) -> Result<Option<Value>, String> {
-    let mut s = match UnixStream::connect(path) {
+    let s = match connect(path) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let fail = |e: io::Error| format!("talking to meshmux: {e}");
-    s.set_read_timeout(Some(Duration::from_secs(60))).map_err(fail)?;
-    writeln!(s, "{}", serde_json::to_string(req).expect("request serializes")).map_err(fail)?;
+    writeln!(&s, "{}", serde_json::to_string(req).expect("request serializes")).map_err(fail)?;
     let mut line = String::new();
-    BufReader::new(s).read_line(&mut line).map_err(fail)?;
+    BufReader::new(&s).read_line(&mut line).map_err(fail)?;
     let reply: Value = serde_json::from_str(&line).map_err(|e| format!("bad reply from meshmux: {e}"))?;
     match reply["error"].as_str() {
         Some(e) => Err(e.to_string()),
@@ -199,27 +214,28 @@ pub type Pending = (Request, Sender<Result<Value, String>>);
 
 /// Requests waiting for the main loop.
 pub struct Server {
+    /// Removed at the end.
+    #[cfg(unix)]
     path: PathBuf,
     incoming: Receiver<Pending>,
 }
 
 impl Server {
     pub fn bind(path: PathBuf) -> Result<Self, String> {
-        let fail = |e: io::Error| format!("{}: {e}", path.display());
-        if UnixStream::connect(&path).is_ok() {
+        if connect(&path).is_ok() {
             return Err(format!("meshmux is already running ({})", path.display()));
         }
-        let _ = std::fs::remove_file(&path); // left over from a crash
-                                             // `run` set a umask that keeps others out until the next line.
-        let listener = UnixListener::bind(&path).map_err(fail)?;
-        // Whoever can write here controls the machine's network: owner and group only.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).map_err(fail)?;
+        let mut listener = Listener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (tx, incoming) = channel();
         thread::Builder::new()
             .name("meshmux-control".into())
             .spawn(move || {
                 let connections = Arc::new(());
-                for conn in listener.incoming().flatten() {
+                loop {
+                    let Ok(conn) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(100)); // out of something; don't spin
+                        continue;
+                    };
                     if Arc::strong_count(&connections) > MAX_CONNECTIONS {
                         continue; // hangs up
                     }
@@ -231,23 +247,26 @@ impl Server {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { path, incoming })
+        Ok(Self {
+            #[cfg(unix)]
+            path,
+            incoming,
+        })
     }
 
-    pub fn next(&mut self) -> Option<Pending> {
+    pub(crate) fn next(&mut self) -> Option<Pending> {
         self.incoming.try_recv().ok()
     }
 }
 
+#[cfg(unix)]
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
-fn serve(conn: UnixStream, tx: Sender<Pending>) {
-    let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = conn.set_write_timeout(Some(Duration::from_secs(5)));
+fn serve(conn: Stream, tx: Sender<Pending>) {
     let mut line = String::new();
     if BufReader::new((&conn).take(MAX_REQUEST)).read_line(&mut line).is_err() {
         return;
@@ -265,6 +284,7 @@ fn serve(conn: UnixStream, tx: Sender<Pending>) {
         Err(e) => json!({ "error": e }),
     };
     let _ = writeln!(&conn, "{reply}");
+    transport::finish(conn);
 }
 
 #[cfg(test)]
@@ -361,8 +381,27 @@ mod tests {
     }
 
     #[test]
+    fn profiles_can_be_renamed_and_moved() {
+        let mut s = store("rename");
+        let rename = |label: &str| Request::Rename { profile: "home".into(), name: "My home".into(), label: label.into() };
+        assert!(apply(&mut s, None, &rename("work")).is_err(), "taken");
+        assert!(apply(&mut s, None, &rename("My Home")).is_err(), "not a label");
+        assert_eq!(s.config.profiles[1].name, "home");
+        apply(&mut s, None, &rename("home")).unwrap();
+        let order = |s: &Store| s.config.profiles.iter().map(|p| p.label.clone()).collect::<Vec<_>>();
+        let mv = |up| Request::Move { profile: "My home".into(), up };
+        apply(&mut s, None, &mv(false)).unwrap();
+        assert_eq!(order(&s), ["work", "home"], "already last");
+        apply(&mut s, None, &mv(true)).unwrap();
+        assert_eq!(order(&Store::open(&s.dir).unwrap()), ["home", "work"]);
+    }
+
+    #[test]
     fn requests_round_trip_over_the_socket() {
+        #[cfg(unix)]
         let path = std::env::temp_dir().join(format!("meshmux-sock-{}", std::process::id()));
+        #[cfg(windows)]
+        let path = PathBuf::from(format!(r"\\.\pipe\meshmux-test-{}", std::process::id()));
         assert!(call(&path, &Request::Status).unwrap().is_none(), "nobody there");
         let mut server = Server::bind(path.clone()).unwrap();
         let client = {
@@ -379,6 +418,7 @@ mod tests {
         reply.send(Err("no".into())).unwrap();
         assert_eq!(client.join().unwrap(), Err("no".into()));
         drop(server);
+        #[cfg(unix)]
         assert!(!path.exists());
     }
 }

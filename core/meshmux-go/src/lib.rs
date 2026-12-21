@@ -6,7 +6,7 @@
 //! process-wide registry and pass them to the right [`Runtime`].
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::sync::{Arc, Once, OnceLock, RwLock, Weak};
 
 use meshmux::runtime::{Backend, Runtime};
@@ -21,9 +21,10 @@ pub trait EventSink: Send + Sync {
     fn network_changed(&self, profile: &str);
 }
 
-#[cfg(meshmux_go_linked)]
+#[cfg(all(meshmux_go_linked, not(windows)))]
 mod ffi {
     use super::*;
+    use std::ffi::c_int;
     extern "C" {
         pub fn mmgo_init(on_packet: extern "C" fn(u64, *const u8, usize), on_event: extern "C" fn(u64, *const c_char));
         pub fn mmgo_new(config_json: *const c_char) -> u64;
@@ -39,11 +40,19 @@ mod ffi {
     }
 }
 
+/// Loaded when first used, not when the program starts: Go looks up where
+/// stderr goes as soon as it is loaded, and a service has to set that first.
+/// It also spares programs that only control the service from starting Go.
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod ffi;
+
 /// Stand-ins so the crate builds and tests without the Go library.
-#[cfg(not(meshmux_go_linked))]
+#[cfg(not(any(meshmux_go_linked, windows)))]
 #[allow(clippy::missing_safety_doc)]
 mod ffi {
     use super::*;
+    use std::ffi::c_int;
     pub unsafe fn mmgo_init(_: extern "C" fn(u64, *const u8, usize), _: extern "C" fn(u64, *const c_char)) {}
     pub unsafe fn mmgo_new(_: *const c_char) -> u64 {
         0
@@ -71,8 +80,17 @@ mod ffi {
     pub unsafe fn mmgo_free_string(_: *mut c_char) {}
 }
 
-/// Whether this build actually links `libmeshmux_go`.
-pub const LINKED: bool = cfg!(meshmux_go_linked);
+/// Whether the Go library is there.
+fn available() -> Result<(), String> {
+    #[cfg(windows)]
+    return ffi::load().map(drop);
+    #[cfg(not(windows))]
+    if cfg!(meshmux_go_linked) {
+        Ok(())
+    } else {
+        Err("this build has no Go backends (libmeshmux_go not linked)".into())
+    }
+}
 
 struct Entry {
     profile: String,
@@ -139,9 +157,7 @@ impl GoBackend {
     /// Creates (but doesn't start) a client for `profile` with the
     /// `mmgo_new` config, and registers it so its packets reach `runtime`.
     pub fn create(runtime: &Arc<Runtime>, profile: &str, config: &Value, sink: Arc<dyn EventSink>) -> Result<Arc<Self>, String> {
-        if !LINKED {
-            return Err("this build has no Go backends (libmeshmux_go not linked)".into());
-        }
+        available()?;
         init();
         let json = CString::new(config.to_string()).map_err(|e| e.to_string())?;
         // SAFETY: json is a valid C string for the duration of the call.

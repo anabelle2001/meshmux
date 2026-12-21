@@ -2,6 +2,10 @@
 // puts it in build/go/<abi>/). Without it the crate still type-checks, but
 // final binaries that use it won't link.
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(meshmux_go_linked)");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        return; // loaded at run time
+    }
     println!("cargo:rerun-if-env-changed=MESHMUX_GO_LIB_DIR");
     if let Ok(dir) = std::env::var("MESHMUX_GO_LIB_DIR") {
         println!("cargo:rustc-link-search=native={dir}");
@@ -10,5 +14,4 @@ fn main() {
     } else {
         println!("cargo:warning=MESHMUX_GO_LIB_DIR is not set; libmeshmux_go will not be linked");
     }
-    println!("cargo:rustc-check-cfg=cfg(meshmux_go_linked)");
 }

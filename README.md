@@ -1,6 +1,6 @@
 # meshmux
 
-Connect to several overlay networks at the same time on Android and Linux: any number
+Connect to several overlay networks at the same time on Android, Linux, and Windows 11: any number
 of NetBird and Tailscale accounts, through one VPN tunnel.
 
 Each account is a *profile* with a mode:
@@ -22,12 +22,14 @@ See [docs/design.md](docs/design.md) for how it works and
 
 * `core/`: Rust workspace. `meshmux` is the reusable networking core;
   `meshmux-go` connects it to the Go clients, `meshmux-host` adds what every
-  app needs, `meshmux-jni` is for Android and `meshmux-linux` is the
-  [Linux daemon, CLI and TUI](core/meshmux-linux/README.md).
+  app needs, `meshmux-daemon` is shared daemon logic, `meshmux-jni` is for
+  Android, `meshmux-linux` is the [Linux daemon, CLI and TUI](core/meshmux-linux/README.md),
+  and `meshmux-windows` is the Windows service and CLI.
 * `go/`: Go shim that runs the vendored clients behind in-memory TUNs.
 * `vendor/`: upstream Tailscale and NetBird, as pinned submodules.
 * `patches/`: small patches applied to `vendor/` at build time.
 * `android/`: the Java app.
+* `windows/`: the [Windows 11 WPF desktop app and installer](windows/README.md).
 * `nix/`, `flake.nix`: Linux package, NixOS module, test machine, end-to-end tests.
 * `tests/netbird-server/`: a throwaway NetBird server for those tests.
 

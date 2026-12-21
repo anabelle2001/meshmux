@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>meshmux-ui</AssemblyName>
+    <RootNamespace>Meshmux.App</RootNamespace>
+    <ApplicationIcon>..\assets\meshmux.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Version>0.3.4</Version>
+    <Product>meshmux</Product>
+    <Company>meshmux</Company>
+    <Description>Connect several NetBird and Tailscale accounts at once</Description>
+    <!-- WPF Fluent ThemeMode is marked experimental in .NET 9/10 SDKs (WPF0001). -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Meshmux.Client\Meshmux.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\assets\meshmux.ico" LogicalName="Meshmux.App.Assets.meshmux.ico" />
+    <EmbeddedResource Include="..\assets\tray_on.ico" LogicalName="Meshmux.App.Assets.tray_on.ico" />
+    <EmbeddedResource Include="..\assets\tray_off.ico" LogicalName="Meshmux.App.Assets.tray_off.ico" />
+    <EmbeddedResource Include="..\assets\tray_warn.ico" LogicalName="Meshmux.App.Assets.tray_warn.ico" />
+  </ItemGroup>
+</Project>

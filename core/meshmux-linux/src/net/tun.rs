@@ -3,6 +3,9 @@
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
+
+use meshmux::runtime::{FdTun, TunDevice};
 
 const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
 const IFF_TUN: libc::c_short = 0x0001;
@@ -16,7 +19,7 @@ struct IfReq {
 }
 
 /// Opens (creating if needed) the TUN interface `name`.
-pub fn open_tun(name: &str) -> io::Result<OwnedFd> {
+pub fn open_tun(name: &str) -> io::Result<Arc<dyn TunDevice>> {
     if name.len() >= libc::IFNAMSIZ {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "interface name too long"));
     }
@@ -34,7 +37,7 @@ pub fn open_tun(name: &str) -> io::Result<OwnedFd> {
     if unsafe { libc::ioctl(fd.as_raw_fd(), TUNSETIFF as _, &mut req) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(fd)
+    Ok(Arc::new(FdTun::new(fd)?))
 }
 
 /// The number of an interface, if it exists. (Unlike /sys this is right in any

@@ -1,13 +1,12 @@
-//! The profile list on disk (`$XDG_CONFIG_HOME/meshmux/config.json`).
+//! The profile list on disk (`config.json` in the daemon's directory).
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use meshmux::{Kind, Mode, PeerOverride};
-use meshmux_host::{valid_id, ExitChoice, ProfileSpec};
+use meshmux_host::{create_private_dir, valid_id, ExitChoice, ProfileSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -74,12 +73,16 @@ pub struct Store {
 
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
-    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).expect("reading /dev/urandom");
+    getrandom::fill(&mut buf).expect("the system has random numbers");
     buf
 }
 
+/// On Windows the directory's permissions keep others out.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.write(true).create(true).truncate(true).open(path)?;
     f.write_all(text.as_bytes())
 }
 
@@ -110,7 +113,7 @@ impl Store {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir).map_err(|e| e.to_string())?;
+        create_private_dir(&self.dir).map_err(|e| e.to_string())?;
         let path = self.dir.join("config.json");
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&self.config).expect("config serializes");
@@ -134,6 +137,20 @@ impl Store {
         self.config.profiles.push(Profile { id, name, kind, label, mode: Mode::Off, slot, backend, overrides: BTreeMap::new() });
         self.save()?;
         Ok(self.config.profiles.last().unwrap())
+    }
+
+    /// Changes how a profile is called. The network doesn't see either name.
+    pub fn rename(&mut self, index: usize, name: String, label: String) -> Result<(), String> {
+        if !meshmux::valid_label(&label) {
+            return Err(format!("{label:?} isn't a valid label (lowercase letters, digits, '-')"));
+        }
+        let kind = self.config.profiles[index].kind;
+        if self.config.profiles.iter().enumerate().any(|(i, p)| i != index && p.kind == kind && p.label == label) {
+            return Err(format!("there is already a {kind:?} profile labelled {label:?}"));
+        }
+        let p = &mut self.config.profiles[index];
+        (p.name, p.label) = (name, label);
+        self.save()
     }
 
     /// Deletes the state of profiles that aren't there any more: somebody may

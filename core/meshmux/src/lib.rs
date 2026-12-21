@@ -27,7 +27,7 @@
 //!
 //! * [`engine::Engine`] is a pure state machine (packets in, [`Action`]s out).
 //! * [`runtime::Runtime`] (feature `runtime`) drives an engine with threads, a
-//!   TUN file descriptor, and [`runtime::Backend`] trait objects.
+//!   TUN device, and [`runtime::Backend`] trait objects.
 
 pub mod addr;
 mod dns;

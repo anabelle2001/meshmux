@@ -3,13 +3,17 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::net::{IpAddr, SocketAddr};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
+use std::sync::Arc;
 
+use meshmux::runtime::TunDevice;
 use meshmux::{Prefix, VpnConfig};
+use meshmux_daemon::{sync, System, INTERNET_PROBLEM};
 
+use super::dns;
 use super::tun::{interface_index, open_tun};
 
 /// The interface as it was last set up, so that only changes are made and
@@ -22,22 +26,12 @@ pub struct Interface {
     capture: Option<CaptureLock>,
 }
 
-impl Interface {
-    /// `keep_captured`: after a crash, the rules that hold internet traffic
-    /// back may still be there. Leave them, because it will be captured again.
-    pub fn new(name: &str, keep_captured: bool) -> Self {
-        if !keep_captured {
-            release_internet();
-        }
-        Self { name: name.to_owned(), addresses: HashSet::new(), routes: HashSet::new(), capture: None }
-    }
-
-    pub fn name(&self) -> &str {
+impl System for Interface {
+    fn name(&self) -> &str {
         &self.name
     }
 
-    /// Opens the TUN device again if somebody deleted it.
-    pub fn reopen(&mut self) -> io::Result<Option<OwnedFd>> {
+    fn reopen(&mut self) -> io::Result<Option<Arc<dyn TunDevice>>> {
         if interface_index(&self.name).is_some() {
             return Ok(None);
         }
@@ -46,11 +40,10 @@ impl Interface {
         open_tun(&self.name).map(Some)
     }
 
-    /// Brings the interface in line with `cfg`. Returns the problems it hit;
-    /// it keeps going after one. Everything wanted is set every time, whether
-    /// or not it was before: the kernel drops routes when an address goes, and
-    /// nearly everything when the interface goes down. Call again to retry.
-    pub fn apply(&mut self, cfg: &VpnConfig) -> Vec<String> {
+    /// Everything wanted is set every time, whether or not it was before: the
+    /// kernel drops routes when an address goes, and nearly everything when the
+    /// interface goes down.
+    fn apply(&mut self, cfg: &VpnConfig) -> Vec<String> {
         let mut errors = Vec::new();
         let ifname = self.name.as_str();
         errors.extend(ip(&["link", "set", "dev", ifname, "mtu", &cfg.mtu.to_string(), "up"]).err());
@@ -58,7 +51,7 @@ impl Interface {
         let addresses: HashSet<String> = cfg.addresses.iter().map(|a| format!("{}/{}", a.addr, a.prefix_len)).collect();
         sync(&mut self.addresses, &addresses, &mut errors, |a, add| {
             if !add {
-                return ip(&["addr", "del", a, "dev", ifname]);
+                return or_gone(ip(&["addr", "del", a, "dev", ifname]));
             }
             let mut args = vec!["addr", "replace", a, "dev", ifname];
             if a.contains(':') {
@@ -70,7 +63,13 @@ impl Interface {
         // Default routes go in their own table, see below.
         let (default, specific): (Vec<&Prefix>, Vec<&Prefix>) = cfg.routes.iter().partition(|r| r.prefix_len() == 0);
         let routes = specific.into_iter().map(|r| r.to_string()).collect();
-        sync(&mut self.routes, &routes, &mut errors, |r, add| ip(&["route", if add { "replace" } else { "del" }, r, "dev", ifname]));
+        sync(&mut self.routes, &routes, &mut errors, |r, add| {
+            if add {
+                ip(&["route", "replace", r, "dev", ifname])
+            } else {
+                or_gone(ip(&["route", "del", r, "dev", ifname]))
+            }
+        });
 
         if !default.is_empty() {
             match self.capture.take().or_else(CaptureLock::acquire) {
@@ -85,6 +84,29 @@ impl Interface {
         }
         errors
     }
+
+    fn split_dns(&mut self, servers: &[IpAddr], domains: &[String]) -> Option<Result<(), String>> {
+        dns::configure_resolved(&self.name, servers, domains)
+    }
+
+    fn resolvers(&self, exclude: &[IpAddr]) -> Vec<SocketAddr> {
+        dns::system_resolvers(exclude)
+    }
+
+    fn can_use_exit_node(&self) -> bool {
+        true
+    }
+}
+
+impl Interface {
+    /// `keep_captured`: after a crash, the rules that hold internet traffic
+    /// back may still be there. Leave them, because it will be captured again.
+    pub fn new(name: &str, keep_captured: bool) -> Self {
+        if !keep_captured {
+            release_internet();
+        }
+        Self { name: name.to_owned(), addresses: HashSet::new(), routes: HashSet::new(), capture: None }
+    }
 }
 
 impl Drop for Interface {
@@ -95,28 +117,15 @@ impl Drop for Interface {
     }
 }
 
-/// Makes `have` equal to `want`: one `change` (true: add) for everything in
-/// `want`, then one for everything that has to go. First adding, because the
-/// kernel removes an interface's routes along with its last address.
-fn sync(have: &mut HashSet<String>, want: &HashSet<String>, errors: &mut Vec<String>, change: impl Fn(&str, bool) -> Result<(), String>) {
-    let mut changes: Vec<(String, bool)> = want.iter().map(|x| (x.clone(), true)).collect();
-    changes.extend(have.difference(want).map(|x| (x.clone(), false)));
-    for (item, add) in changes {
-        match change(&item, add) {
-            Err(e) if add || !is_gone(&e) => errors.push(e),
-            _ if add => drop(have.insert(item)),
-            _ => drop(have.remove(&item)),
-        }
-    }
+/// Success if it was already deleted.
+fn or_gone(result: Result<(), String>) -> Result<(), String> {
+    result.or_else(|e| if is_gone(&e) { Ok(()) } else { Err(e) })
 }
 
 /// Whether `ip` failed to delete something because it doesn't exist.
 fn is_gone(error: &str) -> bool {
     ["No such process", "Cannot assign requested address", "Address not found"].iter().any(|m| error.contains(m))
 }
-
-/// How problems start that let internet traffic take the wrong way.
-pub const INTERNET_PROBLEM: &str = "exit node";
 
 /// Our routing table and rule priorities for internet traffic. They come
 /// before Tailscale's own (5210 to 5270), in case that runs as well, and
@@ -263,29 +272,9 @@ mod tests {
     }
 
     #[test]
-    fn failed_changes_are_tried_again() {
-        let set = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
-        let (mut have, want) = (set(&["old", "keep"]), set(&["keep", "new", "bad"]));
-        let mut errors = Vec::new();
-        let order = std::cell::RefCell::new(Vec::new());
-        sync(&mut have, &want, &mut errors, |x, add| {
-            order.borrow_mut().push(add);
-            if x == "bad" {
-                Err(x.into())
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!(order.into_inner(), [true, true, true, false], "adds first, also what is there");
-        assert_eq!((&have, &errors[..]), (&set(&["keep", "new"]), &["bad".to_string()][..]));
-        sync(&mut have, &want, &mut errors, |_, _| Ok(()));
-        assert_eq!(have, want);
-        sync(&mut have, &set(&[]), &mut errors, |x, _| match x {
-            "keep" => Err("RTNETLINK answers: No such process".into()),
-            "new" => Err("Device or resource busy".into()),
-            _ => Ok(()),
-        });
-        assert_eq!(have, set(&["new"]), "what couldn't be removed is still there");
+    fn deleting_what_is_gone_is_fine() {
+        assert_eq!(or_gone(Err("RTNETLINK answers: No such process".into())), Ok(()));
+        assert!(or_gone(Err("RTNETLINK answers: Device or resource busy".into())).is_err());
     }
 
     /// Which interface traffic of an ordinary user takes to `to`, if any.

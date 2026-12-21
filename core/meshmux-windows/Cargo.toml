@@ -1,0 +1,30 @@
+[package]
+name = "meshmux-windows"
+description = "Windows service and command line for meshmux"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "meshmux"
+path = "src/main.rs"
+doc = false
+
+[target.'cfg(windows)'.dependencies]
+meshmux = { path = "../meshmux", features = ["serde"] }
+meshmux-daemon = { path = "../meshmux-daemon" }
+clap = { version = "4", features = ["derive", "env"] }
+windows-registry = "0.6"
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }

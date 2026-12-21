@@ -53,6 +53,15 @@ for abi in "${abis[@]}"; do
 		armeabi-v7a)
 			CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 \
 				CC="$toolchain/armv7a-linux-androideabi${api}-clang" build "$abi" ;;
+		windows-x86_64)
+			mkdir -p "$root/build/go/windows-x86_64"
+			echo "==> windows-x86_64"
+			(cd "$root/go" && CGO_ENABLED=1 GOOS=windows GOARCH=amd64 \
+				CC="${WINDOWS_CC:-x86_64-w64-mingw32-gcc}" \
+				go build -buildmode=c-shared -tags "${GO_TAGS:-}" \
+				-ldflags "$ldflags" -o "$root/build/go/windows-x86_64/meshmux_go.dll" .)
+			cp "$root/go/meshmux_go.h" "$root/build/go/windows-x86_64/meshmux_go.h"
+			ls -l "$root/build/go/windows-x86_64/meshmux_go.dll" ;;
 		*)
 			echo "unknown ABI: $abi" >&2; exit 2 ;;
 	esac
