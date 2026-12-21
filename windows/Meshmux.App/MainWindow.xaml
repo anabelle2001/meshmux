@@ -69,10 +69,11 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                        <TextBlock Text="The meshmux background service isn't running" FontWeight="SemiBold" FontSize="13" />
+                        <TextBlock x:Name="ServiceBannerTitle" Text="The meshmux background service isn't running" FontWeight="SemiBold" FontSize="13" />
                         <TextBlock x:Name="ServiceBannerDetail" FontSize="12" Opacity="0.82" TextWrapping="Wrap" Margin="0,2,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="View log" Margin="0,0,8,0" Click="Diagnostics_Click" />
                         <Button x:Name="StartServiceBtn" Content="Start service (Admin)" Margin="0,0,8,0" Click="StartService_Click" />
                         <Button Content="Retry" Click="RetryService_Click" />
                     </StackPanel>

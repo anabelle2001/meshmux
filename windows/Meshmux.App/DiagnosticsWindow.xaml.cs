@@ -13,15 +13,20 @@ public partial class DiagnosticsWindow : Window
     {
         InitializeComponent();
         string pipe = Environment.GetEnvironmentVariable("MESHMUX_SOCKET") ?? @"\\.\pipe\meshmux";
-        InfoText.Text = $"Control pipe: {pipe} · Service log (admin-only): C:\\ProgramData\\meshmux\\meshmux.log";
+        InfoText.Text = $"Control pipe: {pipe} · Service log: {ServiceHelper.ServiceLogPath}";
+
+        string? logTail = ServiceHelper.TryReadRecentServiceLog();
+        string logSection = string.IsNullOrWhiteSpace(logTail)
+            ? "(service log not available — if the service has not restarted after upgrading, open it as Administrator)"
+            : logTail;
 
         if (status is not null)
         {
-            JsonBox.Text = JsonSerializer.Serialize(status, Pretty);
+            JsonBox.Text = $"{JsonSerializer.Serialize(status, Pretty)}\n\n--- Recent service log ({ServiceHelper.ServiceLogPath}) ---\n{logSection}";
         }
         else
         {
-            JsonBox.Text = $"Service unavailable.\n\nLast error: {lastError ?? "none"}";
+            JsonBox.Text = $"Service unavailable.\n\nLast error: {lastError ?? "none"}\n\n--- Recent service log ({ServiceHelper.ServiceLogPath}) ---\n{logSection}";
         }
     }
 

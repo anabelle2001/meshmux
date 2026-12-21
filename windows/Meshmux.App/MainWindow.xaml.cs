@@ -20,6 +20,7 @@ public partial class MainWindow : Window
 
     private DaemonStatus? _status;
     private string? _lastServiceError;
+    private bool _hadServiceConnection;
     private string? _selectedProfileId;
     private bool _pollingStarted;
     private bool _updatingMasterSwitch;
@@ -100,20 +101,32 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            await Dispatcher.InvokeAsync(() => ApplyUnavailable(ex.Message));
+            string? crashLine = await Task.Run(
+                () => ServiceHelper.ExtractLastFailureSummary(ServiceHelper.TryReadRecentServiceLog(16 * 1024, 80)),
+                ct);
+            await Dispatcher.InvokeAsync(() => ApplyUnavailable(ex.Message, crashLine));
         }
     }
 
-    private void ApplyUnavailable(string message)
+    private void ApplyUnavailable(string message, string? crashLine = null)
     {
         _status = null;
-        _lastServiceError = message;
+        _lastServiceError = string.IsNullOrWhiteSpace(crashLine)
+            ? message
+            : $"{message}\nLast service log: {crashLine}";
         ServiceBanner.Visibility = Visibility.Visible;
-        ServiceBannerDetail.Text = message;
+        ServiceBannerTitle.Text = !string.IsNullOrWhiteSpace(crashLine)
+            ? "The meshmux background service crashed"
+            : _hadServiceConnection
+                ? "Lost connection to the meshmux background service"
+                : "The meshmux background service isn't running";
+        ServiceBannerDetail.Text = string.IsNullOrWhiteSpace(crashLine)
+            ? message
+            : $"{message}\nLast service error: {crashLine}";
         ProblemsBanner.Visibility = Visibility.Collapsed;
         ExitNodeBar.Visibility = Visibility.Collapsed;
 
-        HeaderSubtitle.Text = "Service stopped";
+        HeaderSubtitle.Text = !string.IsNullOrWhiteSpace(crashLine) ? "Service crashed" : "Service stopped";
         _updatingMasterSwitch = true;
         MasterSwitch.IsChecked = false;
         MasterSwitch.IsEnabled = false;
@@ -131,6 +144,7 @@ public partial class MainWindow : Window
     private void ApplyStatus(DaemonStatus status)
     {
         _status = status;
+        _hadServiceConnection = true;
         _lastServiceError = null;
         ServiceBanner.Visibility = Visibility.Collapsed;
 

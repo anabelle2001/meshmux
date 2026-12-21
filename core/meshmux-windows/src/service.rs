@@ -54,6 +54,7 @@ fn open_log(dir: &Path) -> io::Result<File> {
         let _ = std::fs::rename(&path, dir.join("meshmux.old.log"));
     }
     let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let _ = security::allow_interactive_read(&file);
     // SAFETY: a valid handle that is never closed.
     unsafe { SetStdHandle(STD_ERROR_HANDLE, file.try_clone()?.into_raw_handle()) };
     Ok(file)

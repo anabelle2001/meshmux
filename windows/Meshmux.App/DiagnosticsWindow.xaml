@@ -31,7 +31,7 @@
 
         <Grid Grid.Row="2" Margin="0,14,0,0">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
-                <Button Content="Copy JSON" Margin="0,0,8,0" Click="Copy_Click" />
+                <Button Content="Copy diagnostics" Margin="0,0,8,0" Click="Copy_Click" />
                 <Button x:Name="RestartBtn" Content="Restart service (Admin)" Click="Restart_Click" />
             </StackPanel>
             <Button Content="Close" Width="90" HorizontalAlignment="Right" IsCancel="True" IsDefault="True" Click="Close_Click" />
