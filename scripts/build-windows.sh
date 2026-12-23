@@ -8,7 +8,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version="${MESHMUX_VERSION:-0.3.4}"
+version="${MESHMUX_VERSION:-0.3.5}"
 tools="${MESHMUX_TOOLS:-$HOME/.cache/meshmux-tools}"
 
 export PATH="$tools/llvm-mingw/bin:$tools/dotnet:$HOME/.local/go/bin:$HOME/go/bin:$PATH"

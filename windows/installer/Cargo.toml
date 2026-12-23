@@ -1,6 +1,6 @@
 [package]
 name = "meshmux-setup"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 description = "Windows 11 installer and uninstaller for meshmux"
 

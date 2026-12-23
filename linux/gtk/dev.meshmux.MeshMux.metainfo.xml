@@ -23,6 +23,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.5" date="2026-12-23">
+      <description>
+        <p>Drop ordered priority in favor of address-collision gating, add ordered exit-node failover with Disabled/On/Always On modes, add rich WireGuard/NAT connection details, overhaul the Linux TUI, and introduce the GTK4/Libadwaita GNOME client with native DEB and RPM packages.</p>
+      </description>
+    </release>
     <release version="0.3.4" date="2026-12-23">
       <description>
         <p>Initial native GTK4 and Libadwaita Linux desktop client.</p>

@@ -19,8 +19,8 @@ scripts/build-windows.sh
 ```
 
 Outputs:
-- `build/windows/meshmux-0.3.4-setup.exe`
-- `build/windows/meshmux-0.3.4-windows-x64.zip`
+- `build/windows/meshmux-0.3.5-setup.exe`
+- `build/windows/meshmux-0.3.5-windows-x64.zip`
 
 ## Notes
 

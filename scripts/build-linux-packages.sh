@@ -5,7 +5,7 @@
 #   scripts/build-linux-packages.sh [options]
 #
 # Options:
-#   --version VER     Package version (default: $MESHMUX_VERSION or 0.3.4)
+#   --version VER     Package version (default: $MESHMUX_VERSION or 0.3.5)
 #   --arch ARCH       Target arch: amd64/x86_64 or arm64/aarch64 (default: host)
 #   --out-dir DIR     Output directory (default: build/linux-packages)
 #   --skip-build      Reuse prebuilt meshmux binary and libmeshmux_go.so
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version="${MESHMUX_VERSION:-0.3.4}"
+version="${MESHMUX_VERSION:-0.3.5}"
 out_dir="$root/build/linux-packages"
 skip_build=0
 build_deb=1

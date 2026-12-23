@@ -2,8 +2,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION     0,3,4,0
-PRODUCTVERSION  0,3,4,0
+FILEVERSION     0,3,5,0
+PRODUCTVERSION  0,3,5,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -16,11 +16,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "meshmux"
             VALUE "FileDescription",  "meshmux Setup"
-            VALUE "FileVersion",      "0.3.4"
+            VALUE "FileVersion",      "0.3.5"
             VALUE "InternalName",     "meshmux-setup"
             VALUE "OriginalFilename", "meshmux-setup.exe"
             VALUE "ProductName",      "meshmux"
-            VALUE "ProductVersion",   "0.3.4"
+            VALUE "ProductVersion",   "0.3.5"
         END
     END
     BLOCK "VarFileInfo"
