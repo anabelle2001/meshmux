@@ -11,3 +11,5 @@
 /windows/installer/target/
 /windows/*/bin/
 /windows/*/obj/
+__pycache__/
+*.pyc

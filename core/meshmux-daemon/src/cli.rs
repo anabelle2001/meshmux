@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clap::{Subcommand, ValueEnum};
 use meshmux::{Kind, Mode, PeerOverride};
-use meshmux_host::State;
+use meshmux_host::{ExitMode, State};
 use serde_json::{json, Value};
 
 use crate::control::{self, Request};
@@ -141,7 +141,12 @@ pub fn run(command: Command, host: &Host) -> Result<(), String> {
                     let _ = std::fs::remove_dir_all(dir.join("profiles").join(id));
                     println!("The device stays registered with the network until you delete it there.");
                 }
-                if matches!(req, Request::ExitNode { node: None, .. } | Request::Enable { on: false }) {
+                if matches!(
+                    req,
+                    Request::ExitNode { node: None, .. }
+                        | Request::ExitPolicy { mode: ExitMode::Disabled, .. }
+                        | Request::Enable { on: false }
+                ) {
                     (host.release_internet)().map_err(|e| format!("{msg}, but couldn't release internet block: {e}"))?;
                 }
                 format!("{msg}\n(meshmux isn't running; this applies when it starts)")

@@ -24,6 +24,7 @@ import org.json.JSONObject;
 import dev.meshmux.core.CoreSession;
 import dev.meshmux.model.CoreStatus;
 import dev.meshmux.model.ExitChoice;
+import dev.meshmux.model.ExitPolicy;
 import dev.meshmux.model.Profile;
 import dev.meshmux.model.ProfileStore;
 
@@ -55,6 +56,7 @@ public final class Repository {
     private final MutableLiveData<LoginPage> loginPage = new MutableLiveData<>();
     private final MutableLiveData<Boolean> enabled = new MutableLiveData<>();
     private final MutableLiveData<ExitChoice> exitNode = new MutableLiveData<>();
+    private final MutableLiveData<ExitPolicy> exitPolicy = new MutableLiveData<>(ExitPolicy.DISABLED);
     private String lastStatus; // core thread only
     private final MutableLiveData<String> error = new MutableLiveData<>(null);
 
@@ -69,6 +71,7 @@ public final class Repository {
         profiles.setValue(snapshot());
         enabled.setValue(store.enabled());
         exitNode.setValue(store.exitNode());
+        exitPolicy.setValue(store.exitPolicy());
     }
 
     // ---- profiles ----
@@ -140,6 +143,22 @@ public final class Repository {
         return exitNode;
     }
 
+    /** Ordered exit-node policy (Disabled / On / Always On). */
+    public LiveData<ExitPolicy> exitPolicy() {
+        return exitPolicy;
+    }
+
+    public synchronized ExitPolicy currentExitPolicy() {
+        return store.exitPolicy();
+    }
+
+    public void setExitPolicy(ExitPolicy policy) {
+        synchronized (this) {
+            store.setExitPolicy(policy);
+        }
+        changed();
+    }
+
     public void setExitNode(ExitChoice choice) {
         synchronized (this) {
             store.setExitNode(choice);
@@ -207,6 +226,7 @@ public final class Repository {
         synchronized (this) {
             enabled.postValue(store.enabled());
             exitNode.postValue(store.exitNode());
+            exitPolicy.postValue(store.exitPolicy());
         }
         profiles.postValue(snapshot());
         pushProfiles();
@@ -259,14 +279,14 @@ public final class Repository {
             CoreSession s = session;
             if (s == null) return;
             String json;
-            ExitChoice exit;
+            ExitPolicy policy;
             synchronized (Repository.this) {
                 json = store.toCoreJson();
-                exit = store.exitNode();
+                policy = store.exitPolicy();
             }
             try {
                 // First, so that internet traffic is held back from the start.
-                s.setExitNode(exit == null ? null : exit.toJson().toString());
+                s.setExitPolicy(policy.toCoreJson().toString());
                 s.setProfiles(json);
                 error.postValue(null);
             } catch (IllegalArgumentException | JSONException e) {

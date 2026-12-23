@@ -395,3 +395,52 @@ fn rejects_invalid_configuration() {
     let config = Config { ula_prefix: "fd00:1:2::".into(), mtu: 576, state_dir: "/nonexistent".into(), aaaa_hint_route: true };
     assert!(Controller::new(config, crate::go_factory(), Box::new(|_| {})).is_err());
 }
+
+#[test]
+fn exit_policy_picks_first_online_and_respects_on_vs_always_on() {
+    let s = Setup::new();
+    let c = &s.c;
+    let captured = || c.vpn_config().routes.iter().any(|r| r.prefix_len() == 0);
+    c.set_profiles(vec![spec("a", Mode::Qualified, 1, json!({})), spec("b", Mode::Qualified, 2, json!({}))]).unwrap();
+
+    // Profile a's exit node is offline; profile b's exit node is online and active.
+    let net_a_off: NetworkState = serde_json::from_value(json!({
+        "self_v4": "100.108.0.1", "prefixes": ["100.108.0.0/16"],
+        "peers": [{"name": "gw-a.netbird.cloud", "v4": "100.108.0.2", "online": false}],
+        "exit_nodes": [{"id": "gw-a", "name": "gw-a", "peers": ["gw-a.netbird.cloud"]}],
+    }))
+    .unwrap();
+    let net_b_on: NetworkState = serde_json::from_value(json!({
+        "self_v4": "100.64.0.1", "prefixes": ["100.64.0.0/10"],
+        "peers": [{"name": "gw-b.ts.net", "v4": "100.64.0.2", "online": true}],
+        "exit_node": "gw-b",
+        "exit_nodes": [{"id": "gw-b", "name": "gw-b", "peers": ["gw-b.ts.net"]}],
+    }))
+    .unwrap();
+    c.runtime.engine_mut().update_network("a", net_a_off);
+    c.runtime.engine_mut().update_network("b", net_b_on);
+
+    let nodes = vec![ExitChoice { profile: "a".into(), node: "gw-a".into() }, ExitChoice { profile: "b".into(), node: "gw-b".into() }];
+    c.set_exit_policy(ExitPolicy { mode: ExitMode::On, nodes: nodes.clone() }).unwrap();
+    let st = s.status();
+    assert_eq!(st["exit_node"]["profile"], "b", "skips offline first node and picks first online");
+    assert_eq!(st["exit_node"]["active"], true);
+    assert!(captured());
+
+    // Now b also goes offline: On mode falls back to direct internet (not blocked).
+    let net_b_off: NetworkState = serde_json::from_value(json!({
+        "self_v4": "100.64.0.1", "prefixes": ["100.64.0.0/10"],
+        "peers": [{"name": "gw-b.ts.net", "v4": "100.64.0.2", "online": false}],
+        "exit_nodes": [{"id": "gw-b", "name": "gw-b", "peers": ["gw-b.ts.net"]}],
+    }))
+    .unwrap();
+    c.runtime.engine_mut().update_network("b", net_b_off);
+    s.sinks.lock().unwrap()[1].network_changed("b");
+    assert!(!captured(), "On mode should not block internet when all enabled exit nodes are offline");
+    assert_eq!(s.status()["exit_node"]["blocked"], false);
+
+    // Switching to AlwaysOn blocks internet while no enabled exit node is online.
+    c.set_exit_policy(ExitPolicy { mode: ExitMode::AlwaysOn, nodes }).unwrap();
+    assert!(captured(), "AlwaysOn must block internet when no enabled exit node is online");
+    assert_eq!(s.status()["exit_node"]["blocked"], true);
+}

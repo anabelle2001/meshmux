@@ -42,5 +42,7 @@ mod siit;
 mod snat;
 
 pub use addr::{AddressPlan, Prefix};
-pub use engine::{Action, Collision, ConfigError, Conflict, ConflictReason, Engine, InterfaceAddress, InternetPolicy, VpnConfig, MIN_MTU};
-pub use profile::{valid_label, Account, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};
+pub use engine::{
+    Action, Collision, ConfigError, Conflict, ConflictReason, Engine, InterfaceAddress, InternetPolicy, OnBlocker, VpnConfig, MIN_MTU,
+};
+pub use profile::{valid_label, Account, ConnectionInfo, ExitNode, Kind, Mode, NetworkState, Peer, PeerOverride, ProfileConfig};

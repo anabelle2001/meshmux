@@ -24,6 +24,10 @@ public final class CoreSession {
         if (handle != 0) MeshMux.setExitNode(handle, json);
     }
 
+    public synchronized void setExitPolicy(String json) {
+        if (handle != 0) MeshMux.setExitPolicy(handle, json);
+    }
+
     public synchronized String vpnConfig() {
         return handle != 0 ? MeshMux.vpnConfig(handle) : null;
     }

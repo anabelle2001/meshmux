@@ -12,7 +12,7 @@ fn profile(id: &str, kind: Kind, label: &str, mode: Mode, slot: u16) -> ProfileC
 }
 
 fn peer(name: &str, v4: &str) -> Peer {
-    Peer { name: name.into(), v4: Some(v4.parse().unwrap()), v6: None, online: None, relayed: None }
+    Peer { name: name.into(), v4: Some(v4.parse().unwrap()), v6: None, online: None, relayed: None, connection: None }
 }
 
 /// Two NetBird Cloud accounts with clashing addresses, plus a tailnet.
@@ -370,4 +370,19 @@ fn an_address_given_up_is_not_routed_by_prefix() {
     let me = "100.108.0.1".parse().unwrap();
     assert_eq!(e.handle_tun_packet(&ping_v4(me, "100.108.0.2".parse().unwrap(), 8)), None, "its answers would be translated");
     assert!(e.handle_tun_packet(&ping_v4(me, "100.108.0.3".parse().unwrap(), 8)).is_some());
+}
+
+#[test]
+fn on_blockers_detect_colliding_addresses_against_on_profiles() {
+    let e = engine([Mode::On, Mode::Qualified, Mode::Qualified]);
+    // b shares peer address 100.108.0.2 with a, which is On.
+    let blockers = e.on_blockers("b");
+    assert_eq!(blockers.len(), 1);
+    assert_eq!(blockers[0].profile, "a");
+    assert_eq!(blockers[0].addrs, vec!["100.108.0.2".parse::<IpAddr>().unwrap()]);
+    // c (Tailscale) does not share addresses with a.
+    assert!(e.on_blockers("c").is_empty());
+    // When a is Qualified, b is no longer blocked from turning On.
+    let e2 = engine([Mode::Qualified, Mode::Qualified, Mode::Qualified]);
+    assert!(e2.on_blockers("b").is_empty());
 }

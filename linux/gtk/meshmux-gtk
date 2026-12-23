@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Entry point for the native GTK4 + Libadwaita MeshMux Linux client."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+# Support running both from source checkout (linux/gtk/) and installed layout (/usr/lib/meshmux-gtk/).
+_SCRIPT_DIR = Path(__file__).resolve().parent
+for _candidate in (_SCRIPT_DIR, Path("/usr/lib/meshmux-gtk")):
+    if (_candidate / "meshmux_gtk").is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+
+def _check_imports() -> int:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: F401
+
+    import meshmux_gtk  # noqa: F401
+    import meshmux_gtk.client  # noqa: F401
+    import meshmux_gtk.device_dialog  # noqa: F401
+    import meshmux_gtk.dialogs  # noqa: F401
+    import meshmux_gtk.exit_page  # noqa: F401
+    import meshmux_gtk.window  # noqa: F401
+
+    print(
+        f"meshmux-gtk {meshmux_gtk.__version__}: "
+        f"GTK {Gtk.get_major_version()}.{Gtk.get_minor_version()}, "
+        f"Adw {Adw.get_major_version()}.{Adw.get_minor_version()} OK"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="meshmux-gtk",
+        description="Native GNOME / GTK4 desktop client for meshmux",
+    )
+    parser.add_argument(
+        "--socket",
+        metavar="PATH",
+        help="Override path to meshmux daemon control.sock",
+    )
+    parser.add_argument(
+        "--check-imports",
+        action="store_true",
+        help="Verify GTK4, Libadwaita, and meshmux_gtk modules import cleanly and exit",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="Print meshmux-gtk version and exit",
+    )
+    args, remaining = parser.parse_known_args(argv)
+
+    if args.version:
+        from meshmux_gtk import __version__
+
+        print(f"meshmux-gtk {__version__}")
+        return 0
+
+    if args.check_imports:
+        return _check_imports()
+
+    from meshmux_gtk.window import MeshMuxApplication
+
+    app = MeshMuxApplication(socket_override=args.socket)
+    return int(app.run([sys.argv[0], *remaining]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

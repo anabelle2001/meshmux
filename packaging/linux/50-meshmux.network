@@ -1,0 +1,6 @@
+[Match]
+Name=meshmux0
+
+[Link]
+Unmanaged=yes
+ActivationPolicy=manual

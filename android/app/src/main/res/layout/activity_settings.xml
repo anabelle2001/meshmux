@@ -98,6 +98,73 @@
 
             <TextView
                 style="@style/SettingsHeading"
+                android:text="@string/ping_frequency" />
+
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/ping_frequency"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="@dimen/title_inset"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/ping_off"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingHorizontal="4dp"
+                    android:text="@string/ping_off" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/ping_5s"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingHorizontal="4dp"
+                    android:text="@string/ping_5s" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/ping_15s"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingHorizontal="4dp"
+                    android:text="@string/ping_15s" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/ping_30s"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingHorizontal="4dp"
+                    android:text="@string/ping_30s" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/ping_60s"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingHorizontal="4dp"
+                    android:text="@string/ping_60s" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:paddingHorizontal="@dimen/title_inset"
+                android:text="@string/ping_frequency_help"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                style="@style/SettingsHeading"
                 android:text="@string/troubleshooting" />
 
             <TextView

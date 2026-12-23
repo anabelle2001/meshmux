@@ -22,7 +22,7 @@ import dev.meshmux.service.NetworkDns;
 /** Says where lookups go that meshmux doesn't answer, and why there. */
 final class DnsCard {
     private final Activity activity;
-    private final TextView server, reason;
+    private final TextView server;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     /** Host names of the servers on {@link #namesFrom}; "" while looking or if it has none. */
@@ -32,7 +32,6 @@ final class DnsCard {
     DnsCard(Activity activity, View row) {
         this.activity = activity;
         server = row.findViewById(R.id.dns_server);
-        reason = row.findViewById(R.id.dns_reason);
         row.setOnClickListener(v -> showDetails());
     }
 
@@ -44,18 +43,15 @@ final class DnsCard {
         NetworkDns dns = NetworkDns.current(activity);
         if (dns == null || (dns.servers.isEmpty() && dns.provider == null)) {
             server.setText(R.string.dns_none);
-            reason.setText(R.string.dns_none_why);
             return;
         }
         if (dns.provider != null) {
             server.setText(dns.provider);
-            reason.setText(R.string.dns_provider);
             return;
         }
         InetAddress first = dns.servers.get(0);
         String name = nameOf(dns, first);
         server.setText(name.isEmpty() ? first.getHostAddress() : name);
-        reason.setText(activity.getString(dns.encrypted ? R.string.dns_from_encrypted : R.string.dns_from, source(dns)));
     }
 
     /** "" until it's known; {@link #update} runs again then. */

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use meshmux::{Kind, Mode, PeerOverride};
-use meshmux_host::{create_private_dir, valid_id, ExitChoice, ProfileSpec};
+use meshmux_host::{create_private_dir, valid_id, ExitChoice, ExitMode, ExitPolicy, ProfileSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -39,8 +39,11 @@ pub struct Config {
     /// The main switch. Off disconnects everything but keeps the modes.
     #[serde(default = "yes")]
     pub enabled: bool,
-    #[serde(default)]
+    /// Legacy single exit-node field, migrated into [`Self::exit_policy`] on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_node: Option<ExitChoice>,
+    #[serde(default)]
+    pub exit_policy: ExitPolicy,
 }
 
 /// Finds the profile called `wanted` among (id, name, label, kind): by its id,
@@ -89,7 +92,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 impl Store {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let path = dir.join("config.json");
-        let config = match fs::read_to_string(&path) {
+        let mut config: Config = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let g: [u8; 5] = random_bytes();
@@ -99,10 +102,16 @@ impl Store {
                     profiles: Vec::new(),
                     enabled: true,
                     exit_node: None,
+                    exit_policy: ExitPolicy::default(),
                 }
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
+        if let Some(old) = config.exit_node.take() {
+            if config.exit_policy.mode == ExitMode::Disabled && config.exit_policy.nodes.is_empty() {
+                config.exit_policy = ExitPolicy { mode: ExitMode::AlwaysOn, nodes: vec![old] };
+            }
+        }
         // They name directories, which get deleted along with the profile.
         if let Some(p) = config.profiles.iter().find(|p| !valid_id(&p.id)) {
             return Err(format!("{}: profile {:?} has the invalid id {:?}", path.display(), p.name, p.id));
@@ -170,10 +179,13 @@ impl Store {
         select(self.config.profiles.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.label.as_str(), p.kind)), wanted)
     }
 
-    /// Whether internet traffic should go through an exit node.
+    /// Whether internet traffic should stay blocked until an exit node is ready.
     pub fn uses_exit_node(&self) -> bool {
+        if !self.config.enabled || self.config.exit_policy.mode != ExitMode::AlwaysOn {
+            return false;
+        }
         let off = |id: &str| self.config.profiles.iter().any(|p| p.id == id && p.mode == Mode::Off);
-        self.config.enabled && self.config.exit_node.as_ref().is_some_and(|e| !off(&e.profile))
+        self.config.exit_policy.nodes.is_empty() || self.config.exit_policy.nodes.iter().any(|e| !off(&e.profile))
     }
 
     pub fn specs(&self) -> Vec<ProfileSpec> {

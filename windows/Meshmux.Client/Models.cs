@@ -26,6 +26,9 @@ public sealed record DaemonStatus
     [JsonPropertyName("exit_node")]
     public ExitSnapshot? ExitNode { get; init; }
 
+    [JsonPropertyName("exit_policy")]
+    public ExitPolicySnapshot? ExitPolicy { get; init; }
+
     [JsonPropertyName("problems")]
     public List<string> Problems { get; init; } = [];
 
@@ -88,6 +91,9 @@ public sealed record ProfileSnapshot
 
     [JsonPropertyName("domain")]
     public string? Domain { get; init; }
+
+    [JsonPropertyName("on_blocked_by")]
+    public List<OnBlocker> OnBlockedBy { get; init; } = [];
 
     public bool IsNetBird => string.Equals(Kind, "netbird", StringComparison.OrdinalIgnoreCase);
     public string KindDisplay => IsNetBird ? "NetBird" : "Tailscale";
@@ -188,6 +194,9 @@ public sealed record DeviceSnapshot
     [JsonPropertyName("collisions")]
     public List<Collision> Collisions { get; init; } = [];
 
+    [JsonPropertyName("connection")]
+    public ConnectionInfo? Connection { get; init; }
+
     public bool NeedsCollisionDecision =>
         Collisions.Count > 0 && !string.Equals(Override, "ignore", StringComparison.OrdinalIgnoreCase);
 
@@ -198,6 +207,72 @@ public sealed record DeviceSnapshot
         : LatencyMs < 1.0
             ? "< 1 ms"
             : $"{Math.Round(LatencyMs.Value)} ms";
+}
+
+public sealed record OnBlocker
+{
+    [JsonPropertyName("profile")]
+    public string Profile { get; init; } = "";
+
+    [JsonPropertyName("addrs")]
+    public List<string> Addrs { get; init; } = [];
+}
+
+public sealed record ExitPolicySnapshot
+{
+    [JsonPropertyName("mode")]
+    public string Mode { get; init; } = "disabled";
+
+    [JsonPropertyName("nodes")]
+    public List<ExitChoiceRef> Nodes { get; init; } = [];
+}
+
+public sealed record ExitChoiceRef
+{
+    [JsonPropertyName("profile")]
+    public string Profile { get; init; } = "";
+
+    [JsonPropertyName("node")]
+    public string Node { get; init; } = "";
+}
+
+public sealed record ConnectionInfo
+{
+    [JsonPropertyName("protocol")]
+    public string? Protocol { get; init; }
+
+    [JsonPropertyName("crypto")]
+    public string? Crypto { get; init; }
+
+    [JsonPropertyName("nat_traversal")]
+    public string? NatTraversal { get; init; }
+
+    [JsonPropertyName("local_endpoint")]
+    public string? LocalEndpoint { get; init; }
+
+    [JsonPropertyName("remote_endpoint")]
+    public string? RemoteEndpoint { get; init; }
+
+    [JsonPropertyName("relay")]
+    public string? Relay { get; init; }
+
+    [JsonPropertyName("local_ice_type")]
+    public string? LocalIceType { get; init; }
+
+    [JsonPropertyName("remote_ice_type")]
+    public string? RemoteIceType { get; init; }
+
+    [JsonPropertyName("post_quantum")]
+    public bool? PostQuantum { get; init; }
+
+    [JsonPropertyName("last_handshake")]
+    public long? LastHandshake { get; init; }
+
+    [JsonPropertyName("rx_bytes")]
+    public ulong? RxBytes { get; init; }
+
+    [JsonPropertyName("tx_bytes")]
+    public ulong? TxBytes { get; init; }
 }
 
 public sealed record Collision

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MeshMux
+GenericName=Multi-Network VPN Manager
+Comment=Connect several NetBird and Tailscale accounts through one VPN tunnel
+Exec=meshmux-gtk
+Icon=dev.meshmux.MeshMux
+Terminal=false
+Categories=Network;GTK;
+Keywords=vpn;netbird;tailscale;wireguard;overlay;mesh;
+StartupNotify=true
+StartupWMClass=dev.meshmux.MeshMux

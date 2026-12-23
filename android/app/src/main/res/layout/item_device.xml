@@ -4,20 +4,15 @@
     android:layout_height="wrap_content"
     android:background="?attr/selectableItemBackground"
     android:gravity="center_vertical"
-    android:minHeight="48dp"
+    android:minHeight="40dp"
     android:orientation="horizontal"
-    android:paddingHorizontal="4dp">
-
-    <ImageView
-        android:id="@+id/online"
-        android:layout_width="10dp"
-        android:layout_height="10dp" />
+    android:paddingHorizontal="2dp"
+    android:paddingVertical="4dp">
 
     <TextView
         android:id="@+id/device_name"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
         android:layout_weight="1"
         android:ellipsize="middle"
         android:singleLine="true"
@@ -25,8 +20,8 @@
 
     <ImageButton
         android:id="@+id/collision"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
         android:background="?attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/collision_title"
         android:src="@drawable/ic_warning"
@@ -36,8 +31,10 @@
         android:id="@+id/latency"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:fontFeatureSettings="tnum"
         android:gravity="end"
-        android:minWidth="56dp"
+        android:minWidth="52dp"
         android:singleLine="true"
-        android:textAppearance="?attr/textAppearanceBodySmall" />
+        android:textAppearance="?attr/textAppearanceBodySmall"
+        android:textColor="?attr/colorOnSurfaceVariant" />
 </LinearLayout>

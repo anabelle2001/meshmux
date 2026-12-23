@@ -13,7 +13,7 @@ use std::thread;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
-use meshmux_host::{go_factory, Config, Controller, ExitChoice, ProfileSpec};
+use meshmux_host::{go_factory, Config, Controller, ExitChoice, ExitPolicy, ProfileSpec};
 
 struct Instance {
     controller: Arc<Controller>,
@@ -139,6 +139,23 @@ pub extern "system" fn Java_dev_meshmux_core_MeshMux_setExitNode(mut env: JNIEnv
     };
     // SAFETY: as above.
     if let Err(e) = unsafe { instance(handle) }.controller.set_exit_node(choice) {
+        throw(&mut env, "java/lang/IllegalStateException", &e);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_meshmux_core_MeshMux_setExitPolicy(mut env: JNIEnv, _: JClass, handle: jlong, json: JString) {
+    let policy: ExitPolicy = if json.is_null() {
+        ExitPolicy::default()
+    } else {
+        let Some(json) = read_string(&mut env, &json) else { return };
+        match serde_json::from_str(&json) {
+            Ok(p) => p,
+            Err(e) => return throw(&mut env, "java/lang/IllegalArgumentException", &format!("exit policy: {e}")),
+        }
+    };
+    // SAFETY: as above.
+    if let Err(e) = unsafe { instance(handle) }.controller.set_exit_policy(policy) {
         throw(&mut env, "java/lang/IllegalStateException", &e);
     }
 }

@@ -459,6 +459,7 @@ mod tests {
                     v6: None,
                     online: None,
                     relayed: None,
+                    connection: None,
                 }],
                 ..Default::default()
             },

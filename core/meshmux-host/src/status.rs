@@ -5,11 +5,13 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use meshmux::runtime::Runtime;
-use meshmux::{Account, Collision, Conflict, Engine, ExitNode, InternetPolicy, Mode, Peer, PeerOverride, ProfileConfig};
+use meshmux::{
+    Account, Collision, Conflict, ConnectionInfo, Engine, ExitNode, InternetPolicy, Mode, OnBlocker, Peer, PeerOverride, ProfileConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::profile::ExitChoice;
+use crate::profile::{ExitChoice, ExitMode, ExitPolicy};
 
 /// One device on a profile's network, and how to reach it from here.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -39,6 +41,9 @@ pub struct Device {
     /// [`Controller::measure_latency`](crate::Controller::measure_latency)).
     pub latency_ms: Option<f64>,
     pub collisions: Vec<Collision>,
+    /// Detailed transport, NAT traversal and crypto info when connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ConnectionInfo>,
 }
 
 /// How a profile's client is doing.
@@ -88,6 +93,10 @@ pub struct ProfileStatus {
     pub account: Option<Account>,
     /// DNS zone of the network's own names, e.g. `netbird.cloud`.
     pub domain: Option<String>,
+    /// Currently-On profiles that share addresses with this profile, blocking
+    /// it from being turned fully On.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_blocked_by: Vec<OnBlocker>,
 }
 
 /// The chosen exit node, whether or not it is in use.
@@ -111,6 +120,8 @@ pub struct Status {
     pub profiles: Vec<ProfileStatus>,
     pub conflicts: Vec<Conflict>,
     pub exit_node: Option<ExitStatus>,
+    #[serde(default)]
+    pub exit_policy: ExitPolicy,
 }
 
 impl ProfileStatus {
@@ -150,7 +161,12 @@ impl ProfileStatus {
 
 /// Puts the status together. `known` is what the controller keeps
 /// about each profile; the rest comes from the engine.
-pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>, exit: Option<ExitChoice>) -> Status {
+pub(crate) fn status(
+    rt: &Runtime,
+    known: impl Fn(&str) -> Option<ProfileStatus>,
+    exit_policy: ExitPolicy,
+    active_exit: Option<ExitChoice>,
+) -> Status {
     let e = rt.engine();
     let profiles: Vec<ProfileStatus> = e
         .profiles()
@@ -158,6 +174,7 @@ pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>
             let mut st = known(&p.id).unwrap_or_default();
             st.id = p.id.clone();
             st.address = e.display_address(&p.id);
+            st.on_blocked_by = e.on_blockers(&p.id);
             let Some(n) = e.network(&p.id) else { return st };
             st.peers = n.peers.len();
             st.domain = n.domain.clone();
@@ -170,17 +187,19 @@ pub(crate) fn status(rt: &Runtime, known: impl Fn(&str) -> Option<ProfileStatus>
             st
         })
         .collect();
-    let exit_node = exit.map(|choice| {
+    let blocked = *e.internet_policy() != InternetPolicy::Split && !e.exit_active();
+    let shown_choice = if exit_policy.mode == ExitMode::Disabled {
+        None
+    } else {
+        active_exit
+            .or_else(|| exit_policy.nodes.first().cloned())
+            .or_else(|| blocked.then(|| ExitChoice { profile: String::new(), node: String::new() }))
+    };
+    let exit_node = shown_choice.map(|choice| {
         let node = e.network(&choice.profile).and_then(|n| n.exit_nodes.iter().find(|x| x.id == choice.node));
-        ExitStatus {
-            name: node.map(|n| n.name.clone()),
-            active: e.exit_active(),
-            blocked: *e.internet_policy() != InternetPolicy::Split && !e.exit_active(),
-            offered: node.is_some(),
-            choice,
-        }
+        ExitStatus { name: node.map(|n| n.name.clone()), active: e.exit_active(), blocked, offered: node.is_some(), choice }
     });
-    Status { profiles, conflicts: e.conflicts(), exit_node }
+    Status { profiles, conflicts: e.conflicts(), exit_node, exit_policy }
 }
 
 fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer, latency: Option<Duration>) -> Device {
@@ -203,6 +222,7 @@ fn device(e: &Engine, p: &ProfileConfig, short: &str, peer: &Peer, latency: Opti
         latency_ms: latency.map(|d| (d.as_secs_f64() * 10_000.0).round() / 10.0),
         decision: p.overrides.get(&peer.name).copied(),
         collisions: e.collisions(&p.id, peer),
+        connection: peer.connection.clone(),
     }
 }
 

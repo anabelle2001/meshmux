@@ -1,0 +1,212 @@
+name: Linux Packages (DEB & RPM)
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "linux/gtk/**"
+      - "packaging/linux/**"
+      - "scripts/build-linux-packages.sh"
+      - ".github/workflows/linux-packages.yml"
+      - "core/**"
+      - "go/**"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version override (default: tag or 0.3.4)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  gtk-check:
+    name: GTK4 Client Tests & Metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4, Libadwaita, and validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+            desktop-file-utils appstream
+
+      - name: Check GTK4 + Libadwaita imports
+        run: ./linux/gtk/meshmux-gtk --check-imports
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s linux/gtk/tests -v
+
+      - name: Validate desktop entry and AppStream metainfo
+        run: |
+          desktop-file-validate linux/gtk/dev.meshmux.MeshMux.desktop
+          appstreamcli validate --no-net linux/gtk/dev.meshmux.MeshMux.metainfo.xml
+
+  build-packages:
+    name: Build DEB & RPM (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            rpm_arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install packaging tools (dpkg-deb, rpm, patchelf)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev rpm patchelf pkg-config
+
+      - name: Resolve package version
+        id: ver
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            v="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.3.4"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build .deb and .rpm packages
+        run: |
+          ./scripts/build-linux-packages.sh \
+            --version "${{ steps.ver.outputs.version }}" \
+            --arch "${{ matrix.arch }}" \
+            --out-dir dist/linux-packages
+
+      - name: Inspect built packages
+        run: |
+          for f in dist/linux-packages/*.deb; do
+            echo "=== $f ==="
+            dpkg-deb -I "$f"
+            dpkg-deb -c "$f"
+          done
+          for f in dist/linux-packages/*.rpm; do
+            echo "=== $f ==="
+            rpm -qp --info --requires --list "$f"
+          done
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: dist/linux-packages/*
+
+  test-install-debian:
+    name: Verify APT Install (debian:latest)
+    needs: build-packages
+    runs-on: ubuntu-latest
+    container:
+      image: debian:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages-amd64
+          path: packages
+
+      - name: Install .deb packages via APT and verify
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./packages/meshmux_*_amd64.deb ./packages/meshmux-gtk_*_all.deb
+          meshmux --help
+          meshmux-gtk --check-imports
+          test -f /usr/lib/systemd/system/meshmux.service
+          test -f /usr/share/polkit-1/rules.d/50-meshmux.rules
+          test -f /usr/lib/sysctl.d/90-meshmux.conf
+          test -f /usr/lib/NetworkManager/conf.d/90-meshmux-nm.conf
+          test -f /usr/lib/systemd/network/50-meshmux.network
+          getent passwd meshmux
+
+  test-install-fedora:
+    name: Verify DNF Install (fedora:latest)
+    needs: build-packages
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages-amd64
+          path: packages
+
+      - name: Install .rpm packages via DNF and verify
+        run: |
+          dnf install -y ./packages/meshmux-*.x86_64.rpm ./packages/meshmux-gtk-*.noarch.rpm
+          meshmux --help
+          meshmux-gtk --check-imports
+          test -f /usr/lib/systemd/system/meshmux.service
+          test -f /usr/share/polkit-1/rules.d/50-meshmux.rules
+          test -f /usr/lib/sysctl.d/90-meshmux.conf
+          test -f /usr/lib/NetworkManager/conf.d/90-meshmux-nm.conf
+          test -f /usr/lib/systemd/network/50-meshmux.network
+          getent passwd meshmux
+
+  publish-repos:
+    name: Build APT & DNF Repo Metadata and Publish
+    needs: [gtk-check, build-packages, test-install-debian, test-install-fedora]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-packages-*
+          path: incoming
+          merge-multiple: true
+
+      - name: Install repository metadata tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c
+
+      - name: Generate APT repository metadata
+        run: |
+          mkdir -p repo/apt/pool/main
+          cp incoming/*.deb repo/apt/pool/main/
+          (
+            cd repo/apt
+            apt-ftparchive packages pool/main > Packages
+            gzip -9c Packages > Packages.gz
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="meshmux" \
+              -o APT::FTPArchive::Release::Label="meshmux" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64 all" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release . > Release
+          )
+
+      - name: Generate DNF / RPM repository metadata
+        run: |
+          mkdir -p repo/rpm
+          cp incoming/*.rpm repo/rpm/
+          createrepo_c repo/rpm
+
+      - name: Upload APT & DNF repository bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-package-repos
+          path: repo/
+
+      - name: Attach packages to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" incoming/*.deb incoming/*.rpm --clobber

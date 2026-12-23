@@ -12,7 +12,7 @@ use crate::snat::SourceNat;
 mod conflicts;
 mod names;
 
-pub use conflicts::{Collision, Conflict, ConflictReason};
+pub use conflicts::{Collision, Conflict, ConflictReason, OnBlocker};
 
 /// The smallest MTU that IPv6 allows.
 pub const MIN_MTU: u16 = 1280;

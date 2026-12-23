@@ -114,6 +114,36 @@ pub struct ExitNode {
     pub peers: Vec<String>,
 }
 
+/// Transport, NAT traversal and cryptography metadata for a peer connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectionInfo {
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub protocol: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub crypto: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub nat_traversal: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub local_endpoint: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub remote_endpoint: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub relay: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub local_ice_type: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub remote_ice_type: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub post_quantum: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub last_handshake: Option<i64>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub rx_bytes: Option<u64>,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub tx_bytes: Option<u64>,
+}
+
 /// A device on the overlay network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -133,6 +163,9 @@ pub struct Peer {
     /// there is no connection to the device.
     #[cfg_attr(feature = "serde", serde(default))]
     pub relayed: Option<bool>,
+    /// Detailed connection metadata (hole punching, crypto, endpoints, relay).
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub connection: Option<ConnectionInfo>,
 }
 
 impl Peer {
@@ -207,9 +240,9 @@ mod tests {
     #[test]
     fn short_name_strips_zone() {
         let net = NetworkState { domain: Some("tail1234.ts.net".into()), ..Default::default() };
-        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None, online: None, relayed: None };
+        let peer = Peer { name: "laptop.tail1234.ts.net.".into(), v4: None, v6: None, online: None, relayed: None, connection: None };
         assert_eq!(net.short_name(&peer), "laptop");
-        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None, online: None, relayed: None };
+        let other = Peer { name: "nas.elsewhere".into(), v4: None, v6: None, online: None, relayed: None, connection: None };
         assert_eq!(net.short_name(&other), "nas");
         let net = NetworkState { domain: Some("Office.Example.".into()), ..Default::default() };
         let nested = Peer { name: "a.b.office.example".into(), ..other };

@@ -10,5 +10,5 @@ mod status;
 
 pub use backend::{go_factory, BackendFactory, StartableBackend};
 pub use controller::{create_private_dir, Config, Controller, SignOut};
-pub use profile::{valid_id, ExitChoice, ProfileSpec};
+pub use profile::{valid_id, ExitChoice, ExitMode, ExitPolicy, ProfileSpec};
 pub use status::{Device, ExitStatus, ProfileStatus, State, Status};

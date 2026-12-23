@@ -257,6 +257,35 @@ func (b *tsBackend) statusLoop(ctx context.Context, lc *local.Client) {
 				relayed := !direct
 				p.Relayed = &relayed
 			}
+			if ps.Online && (ps.CurAddr != "" || ps.PeerRelay != "" || ps.Relay != "" || !ps.LastHandshake.IsZero()) {
+				ci := &connectionInfo{
+					Protocol:       "WireGuard",
+					Crypto:         wireGuardCrypto,
+					RemoteEndpoint: ps.CurAddr,
+				}
+				switch {
+				case ps.CurAddr != "":
+					ci.NatTraversal = "Direct UDP (Tailscale Disco / NAT hole punching)"
+					if ps.Relay != "" {
+						ci.Relay = "DERP (" + ps.Relay + ", fallback)"
+					}
+				case ps.PeerRelay != "":
+					ci.NatTraversal = "Relayed via Tailscale peer relay"
+					ci.Relay = ps.PeerRelay
+				case ps.Relay != "":
+					ci.NatTraversal = "Relayed via DERP (" + ps.Relay + ")"
+					ci.Relay = "DERP (" + ps.Relay + ")"
+				}
+				if !ps.LastHandshake.IsZero() {
+					hs := ps.LastHandshake.Unix()
+					ci.LastHandshake = &hs
+				}
+				if ps.RxBytes > 0 || ps.TxBytes > 0 {
+					rx, tx := uint64(max(0, ps.RxBytes)), uint64(max(0, ps.TxBytes))
+					ci.RxBytes, ci.TxBytes = &rx, &tx
+				}
+				p.Connection = ci
+			}
 			if ps.ExitNodeOption {
 				name, _, _ := strings.Cut(p.Name, ".")
 				n.ExitNodes = append(n.ExitNodes, exitNode{ID: string(ps.ID), Name: name, Peers: []string{p.Name}})

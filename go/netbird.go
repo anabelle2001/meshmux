@@ -404,6 +404,31 @@ func (b *nbBackend) statusLoop(ctx context.Context, client *embed.Client) bool {
 				if ps.ConnStatus.String() == "Connected" {
 					relayed := ps.Relayed
 					p.Relayed = &relayed
+					pq := ps.RosenpassEnabled
+					crypto := wireGuardCrypto
+					if pq {
+						crypto += " + Rosenpass PQ-PSK"
+					}
+					ci := &connectionInfo{
+						Protocol:       "WireGuard",
+						Crypto:         crypto,
+						NatTraversal:   nbNatTraversal(ps.Relayed, ps.LocalIceCandidateType, ps.RemoteIceCandidateType, ps.RelayServerAddress),
+						LocalEndpoint:  ps.LocalIceCandidateEndpoint,
+						RemoteEndpoint: ps.RemoteIceCandidateEndpoint,
+						Relay:          ps.RelayServerAddress,
+						LocalIceType:   ps.LocalIceCandidateType,
+						RemoteIceType:  ps.RemoteIceCandidateType,
+						PostQuantum:    &pq,
+					}
+					if !ps.LastWireguardHandshake.IsZero() {
+						hs := ps.LastWireguardHandshake.Unix()
+						ci.LastHandshake = &hs
+					}
+					if ps.BytesRx > 0 || ps.BytesTx > 0 {
+						rx, tx := uint64(max(0, ps.BytesRx)), uint64(max(0, ps.BytesTx))
+						ci.RxBytes, ci.TxBytes = &rx, &tx
+					}
+					p.Connection = ci
 				}
 				names[ps.PubKey] = fqdn(ps.FQDN)
 				for r := range ps.GetRoutes() {
@@ -488,7 +513,34 @@ type nbPeer struct {
 	FQDN, IP, IPv6 string
 	Online         *bool
 	Relayed        *bool
+	Connection     *connectionInfo
 	Routes         []string
+}
+
+func nbNatTraversal(relayed bool, localICE, remoteICE, relayAddr string) string {
+	if relayed {
+		if relayAddr != "" {
+			return fmt.Sprintf("Relayed via NetBird relay (%s)", relayAddr)
+		}
+		if localICE != "" || remoteICE != "" {
+			return fmt.Sprintf("Relayed via TURN/ICE (%s ↔ %s)", orUnknown(localICE), orUnknown(remoteICE))
+		}
+		return "Relayed"
+	}
+	if localICE == "host" && remoteICE == "host" {
+		return "Direct LAN (ICE host ↔ host)"
+	}
+	if localICE != "" || remoteICE != "" {
+		return fmt.Sprintf("Direct P2P via ICE UDP hole punching (%s ↔ %s)", orUnknown(localICE), orUnknown(remoteICE))
+	}
+	return "Direct P2P (ICE)"
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "?"
+	}
+	return s
 }
 
 // nbNetwork builds the network event from NetBird's status. Our own address
@@ -509,7 +561,7 @@ func nbNetwork(selfV4, selfV6, selfFQDN string, peers []nbPeer) *network {
 		n.Prefixes = append(n.Prefixes, p.String())
 	}
 	for _, ps := range peers {
-		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6), Online: ps.Online, Relayed: ps.Relayed})
+		n.Peers = append(n.Peers, peer{Name: fqdn(ps.FQDN), V4: addrString(ps.IP), V6: addrString(ps.IPv6), Online: ps.Online, Relayed: ps.Relayed, Connection: ps.Connection})
 		for _, r := range ps.Routes {
 			p, err := netip.ParsePrefix(r)
 			// Domain routes aren't prefixes. Default routes (exit nodes)

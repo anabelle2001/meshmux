@@ -1,0 +1,39 @@
+[Unit]
+Description=meshmux multi-network VPN daemon
+Documentation=https://github.com/meshmux/meshmux
+Wants=network-online.target
+After=network-online.target systemd-resolved.service
+
+[Service]
+Type=simple
+Environment=MESHMUX_DIR=/var/lib/meshmux
+Environment=MESHMUX_SOCKET=/run/meshmux/control.sock
+Environment=HOME=/var/lib/meshmux
+ExecStart=/usr/bin/meshmux run --headless
+Restart=on-failure
+RestartSec=2
+
+User=meshmux
+Group=meshmux
+StateDirectory=meshmux
+StateDirectoryMode=0700
+RuntimeDirectory=meshmux
+RuntimeDirectoryMode=0750
+
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

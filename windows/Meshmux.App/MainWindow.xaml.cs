@@ -274,11 +274,11 @@ public partial class MainWindow : Window
 
         for (int i = 0; i < status.Profiles.Count; i++)
         {
-            ProfilesPanel.Children.Add(BuildProfileCard(status.Profiles[i], i, status.Profiles.Count, status.Enabled));
+            ProfilesPanel.Children.Add(BuildProfileCard(status, status.Profiles[i], status.Enabled));
         }
     }
 
-    private Border BuildProfileCard(ProfileSnapshot profile, int index, int total, bool masterEnabled)
+    private Border BuildProfileCard(DaemonStatus status, ProfileSnapshot profile, bool masterEnabled)
     {
         bool selected = _selectedProfileId == profile.Id;
         var card = new Border
@@ -357,37 +357,6 @@ public partial class MainWindow : Window
         Grid.SetColumn(titleStack, 1);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (total > 1)
-        {
-            var upBtn = new Button
-            {
-                Content = "↑",
-                ToolTip = "Move up (higher priority)",
-                Style = (Style)FindResource("SubtleIconButton"),
-                IsEnabled = index > 0,
-            };
-            upBtn.Click += (_, ev) =>
-            {
-                ev.Handled = true;
-                _ = RunCommandAsync(() => _client.MoveProfileAsync(profile.Id, up: true));
-            };
-            actions.Children.Add(upBtn);
-
-            var downBtn = new Button
-            {
-                Content = "↓",
-                ToolTip = "Move down (lower priority)",
-                Style = (Style)FindResource("SubtleIconButton"),
-                IsEnabled = index < total - 1,
-            };
-            downBtn.Click += (_, ev) =>
-            {
-                ev.Handled = true;
-                _ = RunCommandAsync(() => _client.MoveProfileAsync(profile.Id, up: false));
-            };
-            actions.Children.Add(downBtn);
-        }
-
         var editBtn = new Button
         {
             Content = "⚙",
@@ -415,10 +384,25 @@ public partial class MainWindow : Window
         modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
         modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        AddModeButton(modeGrid, 0, profile, "off", "Off");
-        AddModeButton(modeGrid, 2, profile, "qualified", "Qualified");
-        AddModeButton(modeGrid, 4, profile, "on", "On");
+        bool onBlocked = profile.OnBlockedBy.Count > 0 && !string.Equals(profile.Mode, "on", StringComparison.OrdinalIgnoreCase);
+        string? onBlockedTip = onBlocked
+            ? $"Can't turn On: shares addresses with {string.Join(", ", profile.OnBlockedBy.Select(b => status.NameOf(b.Profile)))}"
+            : null;
+        AddModeButton(modeGrid, 0, profile, "off", "Off", enabled: true, toolTip: null);
+        AddModeButton(modeGrid, 2, profile, "qualified", "Qualified", enabled: true, toolTip: null);
+        AddModeButton(modeGrid, 4, profile, "on", "On", enabled: !onBlocked, toolTip: onBlockedTip);
         root.Children.Add(modeGrid);
+        if (onBlockedTip is not null)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = onBlockedTip,
+                FontSize = 11.5,
+                Opacity = 0.72,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 0),
+            });
+        }
 
         // Inline Login callout
         if (masterEnabled && profile.Mode != "off" && profile.State == "needs_login")
@@ -495,7 +479,7 @@ public partial class MainWindow : Window
         return card;
     }
 
-    private void AddModeButton(Grid grid, int col, ProfileSnapshot profile, string mode, string label)
+    private void AddModeButton(Grid grid, int col, ProfileSnapshot profile, string mode, string label, bool enabled, string? toolTip)
     {
         bool active = string.Equals(profile.Mode, mode, StringComparison.OrdinalIgnoreCase);
         var btn = new Button
@@ -503,6 +487,8 @@ public partial class MainWindow : Window
             Content = label,
             Style = (Style)FindResource("ModePillButton"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            IsEnabled = enabled,
+            ToolTip = toolTip,
         };
         if (active)
         {

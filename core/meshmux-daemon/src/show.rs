@@ -1,7 +1,7 @@
 //! Human-readable output for the CLI and the TUI.
 
 use meshmux::{Mode, PeerOverride};
-use meshmux_host::{Device, ProfileStatus, State};
+use meshmux_host::{Device, ExitMode, ProfileStatus, State};
 
 use crate::status::DaemonStatus;
 
@@ -39,15 +39,36 @@ pub fn code(p: &ProfileStatus) -> String {
 
 /// The exit node in a few words, for one-line displays.
 pub fn exit_summary(status: &DaemonStatus) -> String {
-    let Some(x) = &status.exit_node else { return "none".into() };
+    if status.exit_policy.mode == ExitMode::Disabled {
+        return "disabled".into();
+    }
+    let mode_tag = match status.exit_policy.mode {
+        ExitMode::Disabled => "disabled",
+        ExitMode::On => "on",
+        ExitMode::AlwaysOn => "always on",
+    };
+    let Some(x) = &status.exit_node else {
+        return match status.exit_policy.mode {
+            ExitMode::On => "on (no enabled node online; direct internet)".into(),
+            ExitMode::AlwaysOn => "always on (no node active; internet blocked)".into(),
+            ExitMode::Disabled => "disabled".into(),
+        };
+    };
     let exit = &x.status;
-    let name = exit.name.as_ref().unwrap_or(&exit.choice.node);
+    let name = exit.name.as_deref().filter(|s| !s.is_empty()).unwrap_or(&exit.choice.node);
     if let Some(problem) = &x.problem {
-        return format!("{name} - NOT WORKING, internet traffic may go out directly ({problem})");
+        return format!("{mode_tag}: {name} - NOT WORKING, internet traffic may go out directly ({problem})");
+    }
+    if name.is_empty() {
+        return if exit.blocked {
+            format!("{mode_tag}: no exit node available - internet traffic is blocked")
+        } else {
+            format!("{mode_tag}: direct internet")
+        };
     }
     let connected = status.by_id(&exit.choice.profile).is_some_and(|p| p.connected());
     let state = if !exit.active && !exit.blocked {
-        " - off or not logged in, internet traffic goes out directly"
+        " - direct internet"
     } else if connected && !exit.offered {
         " - not available, internet traffic is blocked"
     } else if exit.blocked {
@@ -55,7 +76,7 @@ pub fn exit_summary(status: &DaemonStatus) -> String {
     } else {
         ""
     };
-    format!("{name} ({}){state}", status.name_of(&exit.choice.profile))
+    format!("{mode_tag}: {name} ({}){state}", status.name_of(&exit.choice.profile))
 }
 
 pub fn profiles(status: &DaemonStatus) {
@@ -114,7 +135,23 @@ pub fn device(status: &DaemonStatus, profile: &str, name: &str) -> Result<(), St
     let p = status.find(profile)?;
     let d = p.device(name).ok_or_else(|| format!("no device {name:?} in {}", p.name))?;
     println!("{} ({}, {})", d.name, p.name, online(d.online));
-    if let Some(relayed) = d.relayed {
+    if let Some(conn) = &d.connection {
+        if let Some(nat) = &conn.nat_traversal {
+            println!("  Path   {nat}");
+        }
+        if let Some(crypto) = &conn.crypto {
+            println!("  Crypto {crypto}");
+        }
+        if let Some(ep) = &conn.remote_endpoint {
+            println!("  Remote {ep}");
+        }
+        if let Some(local) = &conn.local_endpoint {
+            println!("  Local  {local}");
+        }
+        if let Some(relay) = &conn.relay {
+            println!("  Relay  {relay}");
+        }
+    } else if let Some(relayed) = d.relayed {
         println!("  {}", if relayed { "connected through a relay" } else { "connected directly" });
     }
     println!("  DNS   {}", d.dns);

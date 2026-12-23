@@ -28,7 +28,7 @@ public final class ProfileStore {
     private int nextSlot = 1;
     private final List<Profile> profiles = new ArrayList<>();
     private boolean enabled = true;
-    private ExitChoice exitNode;
+    private ExitPolicy exitPolicy = ExitPolicy.DISABLED;
 
     /** Loads {@code file} if it exists. A new store gets a fresh ULA prefix, saved immediately. */
     public ProfileStore(File file, Random random) throws IOException {
@@ -64,13 +64,25 @@ public final class ProfileStore {
         this.enabled = enabled;
     }
 
-    /** Null for a direct internet connection. */
+    /** Ordered exit-node policy. */
+    public ExitPolicy exitPolicy() {
+        return exitPolicy;
+    }
+
+    public void setExitPolicy(ExitPolicy policy) {
+        exitPolicy = policy == null ? ExitPolicy.DISABLED : policy;
+    }
+
+    /** First enabled exit node when not disabled, or null. */
     public ExitChoice exitNode() {
-        return exitNode;
+        return exitPolicy.isDisabled() || exitPolicy.nodes.isEmpty() ? null : exitPolicy.nodes.get(0);
     }
 
     public void setExitNode(ExitChoice choice) {
-        exitNode = choice;
+        exitPolicy = choice == null
+                ? exitPolicy.withMode(ExitPolicy.MODE_DISABLED)
+                : exitPolicy.promoteToTop(choice).withMode(
+                        exitPolicy.isDisabled() ? ExitPolicy.MODE_ALWAYS_ON : exitPolicy.mode);
     }
 
     public List<Profile> profiles() {
@@ -116,7 +128,7 @@ public final class ProfileStore {
     }
 
     public boolean remove(String id) {
-        if (exitNode != null && exitNode.profile.equals(id)) exitNode = null;
+        exitPolicy = exitPolicy.removeProfile(id);
         return profiles.removeIf(p -> p.id.equals(id));
     }
 
@@ -159,7 +171,7 @@ public final class ProfileStore {
         o.put("ula_prefix", ulaPrefix);
         o.put("next_slot", nextSlot);
         o.put("enabled", enabled);
-        if (exitNode != null) o.put("exit_node", exitNode.toJson());
+        o.put("exit_policy", exitPolicy.toJson());
         JSONArray a = new JSONArray();
         for (Profile p : profiles) a.put(p.toJson());
         o.put("profiles", a);
@@ -170,7 +182,14 @@ public final class ProfileStore {
         ulaPrefix = o.has("ula_prefix") ? o.getString("ula_prefix") : null;
         nextSlot = o.optInt("next_slot", 1);
         enabled = o.optBoolean("enabled", true);
-        exitNode = o.has("exit_node") ? ExitChoice.fromJson(o.getJSONObject("exit_node")) : null;
+        if (o.has("exit_policy") && !o.isNull("exit_policy")) {
+            exitPolicy = ExitPolicy.fromJson(o.getJSONObject("exit_policy"));
+        } else if (o.has("exit_node") && !o.isNull("exit_node")) {
+            ExitChoice legacy = ExitChoice.fromJson(o.getJSONObject("exit_node"));
+            exitPolicy = new ExitPolicy(ExitPolicy.MODE_ALWAYS_ON, Collections.singletonList(legacy));
+        } else {
+            exitPolicy = ExitPolicy.DISABLED;
+        }
         profiles.clear();
         JSONArray a = o.optJSONArray("profiles");
         if (a != null) {

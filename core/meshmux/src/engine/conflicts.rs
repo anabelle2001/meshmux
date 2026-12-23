@@ -40,6 +40,15 @@ pub struct Collision {
     pub other_wins: bool,
 }
 
+/// Another On profile that shares one or more addresses with this profile,
+/// preventing both from being fully On at the same time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OnBlocker {
+    pub profile: String,
+    pub addrs: Vec<IpAddr>,
+}
+
 impl Engine {
     /// Overlaps between On profiles, for the UI to warn about.
     pub fn conflicts(&self) -> Vec<Conflict> {
@@ -88,6 +97,47 @@ impl Engine {
                 if !addrs.is_empty() {
                     out.push(Collision { profile: p.config.id.clone(), peer: other.name.clone(), addrs, other_wins: i < at });
                 }
+            }
+        }
+        out
+    }
+
+    /// Other currently-`On` profiles that share a peer or self IP address with
+    /// `id`. When non-empty, `id` shouldn't be switched to `Mode::On` because
+    /// the two networks have colliding addresses.
+    pub fn on_blockers(&self, id: &str) -> Vec<OnBlocker> {
+        let Some(me) = self.profiles.iter().find(|p| p.config.id == id) else { return Vec::new() };
+        let my_addrs = |p: &Profile| -> Vec<IpAddr> {
+            let mut addrs: Vec<IpAddr> = p.net.self_v4.map(IpAddr::V4).into_iter().chain(p.net.self_v6.map(IpAddr::V6)).collect();
+            for peer in &p.net.peers {
+                if matches!(p.peer_override(peer), Some(PeerOverride::Qualified | PeerOverride::Ignore)) {
+                    continue;
+                }
+                addrs.extend(peer.v4.map(IpAddr::V4));
+                addrs.extend(peer.v6.map(IpAddr::V6));
+            }
+            addrs
+        };
+        let mine = my_addrs(me);
+        if mine.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for other in self.profiles.iter().filter(|p| p.config.id != id && p.config.mode == Mode::On) {
+            let mut shared = Vec::new();
+            let other_has = |ip: IpAddr| {
+                other.net.self_v4.map(IpAddr::V4) == Some(ip)
+                    || other.net.self_v6.map(IpAddr::V6) == Some(ip)
+                    || other.native_peers().any(|peer| other.peer_override(peer) != Some(PeerOverride::Ignore) && peer.has_addr(ip))
+            };
+            for &addr in &mine {
+                if other_has(addr) && !shared.contains(&addr) {
+                    shared.push(addr);
+                }
+            }
+            if !shared.is_empty() {
+                shared.sort();
+                out.push(OnBlocker { profile: other.config.id.clone(), addrs: shared });
             }
         }
         out

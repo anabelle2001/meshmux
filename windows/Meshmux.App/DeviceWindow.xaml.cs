@@ -64,6 +64,31 @@ public partial class DeviceWindow : Window
             AddRow("Network IPv6", device.NetworkV6);
         }
 
+        var connLines = new List<string>();
+        if (device.Connection is { } conn)
+        {
+            if (!string.IsNullOrWhiteSpace(conn.NatTraversal)) connLines.Add($"Path: {conn.NatTraversal}");
+            if (!string.IsNullOrWhiteSpace(conn.Crypto)) connLines.Add($"Crypto: {conn.Crypto}");
+            if (conn.PostQuantum is bool pq) connLines.Add($"Post-quantum PSK: {(pq ? "Enabled (Rosenpass)" : "Not enabled")}");
+            if (!string.IsNullOrWhiteSpace(conn.LocalIceType) || !string.IsNullOrWhiteSpace(conn.RemoteIceType))
+                connLines.Add($"ICE candidates: {conn.LocalIceType ?? "?"} ↔ {conn.RemoteIceType ?? "?"}");
+            if (!string.IsNullOrWhiteSpace(conn.RemoteEndpoint)) connLines.Add($"Remote endpoint: {conn.RemoteEndpoint}");
+            if (!string.IsNullOrWhiteSpace(conn.LocalEndpoint)) connLines.Add($"Local endpoint: {conn.LocalEndpoint}");
+            if (!string.IsNullOrWhiteSpace(conn.Relay)) connLines.Add($"Relay: {conn.Relay}");
+            if (conn.RxBytes is not null || conn.TxBytes is not null)
+                connLines.Add($"Traffic: RX {conn.RxBytes ?? 0} B · TX {conn.TxBytes ?? 0} B");
+        }
+        else if (device.Relayed is bool relayed)
+        {
+            connLines.Add(relayed ? "Path: Relayed" : "Path: Direct WireGuard");
+            connLines.Add("Crypto: WireGuard Noise_IKpsk2 (Curve25519, ChaCha20-Poly1305, BLAKE2s)");
+        }
+        else
+        {
+            connLines.Add("No active tunnel session with this peer yet.");
+        }
+        ConnectionDetailsText.Text = string.Join("\n", connLines);
+
         if (device.Collisions.Count > 0 && profile.Mode == "on")
         {
             var sb = new StringBuilder();

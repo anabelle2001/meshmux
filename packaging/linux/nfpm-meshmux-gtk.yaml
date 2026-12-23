@@ -1,0 +1,56 @@
+name: meshmux-gtk
+arch: all
+platform: linux
+version: ${MESHMUX_VERSION}
+release: 1
+section: net
+priority: optional
+maintainer: meshmux maintainers <maintainers@meshmux.dev>
+description: |
+  Native GNOME / GTK4 + Libadwaita desktop client for meshmux.
+  Provides a graphical interface to manage multiple NetBird and Tailscale
+  profiles, device addresses, collision resolution, and exit node policies.
+homepage: https://github.com/meshmux/meshmux
+license: MIT
+
+overrides:
+  deb:
+    depends:
+      - meshmux
+      - python3
+      - python3-gi
+      - gir1.2-gtk-4.0
+      - gir1.2-adw-1
+  rpm:
+    depends:
+      - meshmux
+      - python3
+      - python3-gobject
+      - gtk4
+      - libadwaita
+
+contents:
+  - src: linux/gtk/meshmux-gtk
+    dst: /usr/bin/meshmux-gtk
+    file_info:
+      mode: 0755
+  - src: linux/gtk/meshmux_gtk/*.py
+    dst: /usr/lib/meshmux-gtk/meshmux_gtk
+    file_info:
+      mode: 0644
+  - src: linux/gtk/dev.meshmux.MeshMux.desktop
+    dst: /usr/share/applications/dev.meshmux.MeshMux.desktop
+    file_info:
+      mode: 0644
+  - src: linux/gtk/dev.meshmux.MeshMux.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/dev.meshmux.MeshMux.svg
+    file_info:
+      mode: 0644
+  - src: linux/gtk/dev.meshmux.MeshMux.metainfo.xml
+    dst: /usr/share/metainfo/dev.meshmux.MeshMux.metainfo.xml
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/linux/postinstall-gtk.sh
+  postremove: packaging/linux/postremove-gtk.sh

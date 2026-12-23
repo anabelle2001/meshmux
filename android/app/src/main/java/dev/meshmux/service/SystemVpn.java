@@ -27,6 +27,16 @@ public final class SystemVpn {
         }
     }
 
+    /** Whether Android's "Always-on VPN" switch is enabled for this app. Always false before Android 10. */
+    public static boolean isAlwaysOn() {
+        if (Build.VERSION.SDK_INT < 29) return false;
+        try {
+            return new VpnService().isAlwaysOn();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** Opens the list of VPN apps, where the gear next to meshmux leads to the switches. */
     public static void openSettings(Context c) {
         try {

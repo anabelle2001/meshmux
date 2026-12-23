@@ -34,7 +34,26 @@ type peer struct {
 	Online *bool `json:"online"`
 	// Relayed is nil unless connected.
 	Relayed *bool `json:"relayed"`
+	// Connection holds transport, NAT traversal, endpoint and crypto metadata.
+	Connection *connectionInfo `json:"connection,omitempty"`
 }
+
+type connectionInfo struct {
+	Protocol       string  `json:"protocol,omitempty"`
+	Crypto         string  `json:"crypto,omitempty"`
+	NatTraversal   string  `json:"nat_traversal,omitempty"`
+	LocalEndpoint  string  `json:"local_endpoint,omitempty"`
+	RemoteEndpoint string  `json:"remote_endpoint,omitempty"`
+	Relay          string  `json:"relay,omitempty"`
+	LocalIceType   string  `json:"local_ice_type,omitempty"`
+	RemoteIceType  string  `json:"remote_ice_type,omitempty"`
+	PostQuantum    *bool   `json:"post_quantum,omitempty"`
+	LastHandshake  *int64  `json:"last_handshake,omitempty"`
+	RxBytes        *uint64 `json:"rx_bytes,omitempty"`
+	TxBytes        *uint64 `json:"tx_bytes,omitempty"`
+}
+
+const wireGuardCrypto = "WireGuard Noise_IKpsk2 (Curve25519, ChaCha20-Poly1305, BLAKE2s)"
 
 type exitNode struct {
 	ID    string   `json:"id"`

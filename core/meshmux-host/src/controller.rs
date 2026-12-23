@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::backend::{BackendFactory, StartableBackend};
 use crate::lease::Lease;
-use crate::profile::{valid_id, ExitChoice, ProfileSpec};
+use crate::profile::{valid_id, ExitChoice, ExitMode, ExitPolicy, ProfileSpec};
 use crate::status::{self, ProfileStatus, State, Status};
 
 #[derive(Deserialize)]
@@ -64,6 +64,8 @@ struct Running {
     config: Value,
     /// Tells this client's events from an earlier one's.
     generation: u64,
+    /// Exit node id last sent to this backend ("" for none).
+    wanted_exit: String,
 }
 
 #[derive(Default)]
@@ -76,26 +78,126 @@ struct Inner {
     /// is done. Whoever waits for that is told the result.
     leaving: HashMap<String, Vec<Sender<Result<(), String>>>>,
     status: HashMap<String, ProfileStatus>,
-    exit: Option<ExitChoice>,
+    exit_policy: ExitPolicy,
+    active_exit: Option<ExitChoice>,
     generation: u64,
     shut_down: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidateHealth {
+    Online,
+    Unknown,
+    Offline,
+}
+
+fn candidate_health(engine: &Engine, choice: &ExitChoice) -> Option<CandidateHealth> {
+    let net = engine.network(&choice.profile)?;
+    let offer = net.exit_nodes.iter().find(|x| x.id == choice.node)?;
+    if offer.peers.is_empty() {
+        return Some(CandidateHealth::Unknown);
+    }
+    let mut any_unknown = false;
+    for peer_id in &offer.peers {
+        match net.peers.iter().find(|p| p.name == *peer_id).and_then(|p| p.online) {
+            Some(true) => return Some(CandidateHealth::Online),
+            None => any_unknown = true,
+            Some(false) => {}
+        }
+    }
+    Some(if any_unknown { CandidateHealth::Unknown } else { CandidateHealth::Offline })
+}
+
 impl Inner {
-    /// Where internet traffic should go. With an exit node chosen it is
-    /// blocked whenever it can't go there, rather than quietly leaving another
-    /// way. There are two exceptions: the profile is off, which is the user's
-    /// choice, or there is a login page, which the browser must reach. (Just
-    /// needing a login isn't enough: it may be about to use a key.)
-    fn internet_policy(&self) -> InternetPolicy {
-        let Some(exit) = &self.exit else { return InternetPolicy::Split };
-        // A profile we don't know (yet) is no reason to let traffic out.
-        let wanted = self.specs.get(&exit.profile).map_or(true, |s| s.mode != Mode::Off);
-        let login_page = self.status.get(&exit.profile).is_some_and(|s| s.state == State::NeedsLogin && s.login_url.is_some());
-        if wanted && !login_page {
-            InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() }
-        } else {
-            InternetPolicy::Split
+    /// Picks the first eligible exit node from `exit_policy.nodes`:
+    /// 1. First offered node whose backing peer is online.
+    /// 2. Else first offered node whose online status is unknown (e.g. idle).
+    /// 3. Else (in AlwaysOn, or while connecting) first candidate whose profile
+    ///    isn't Off, so its backend knows which exit node to prepare.
+    fn select_exit(&self, engine: &Engine) -> Option<ExitChoice> {
+        if self.exit_policy.mode == ExitMode::Disabled {
+            return None;
+        }
+        let active_profile = |id: &str| self.specs.get(id).map_or(true, |s| s.mode != Mode::Off);
+        let mut fallback_unknown: Option<ExitChoice> = None;
+        let mut fallback_pending: Option<ExitChoice> = None;
+        for c in &self.exit_policy.nodes {
+            if !active_profile(&c.profile) {
+                continue;
+            }
+            match candidate_health(engine, c) {
+                Some(CandidateHealth::Online) => return Some(c.clone()),
+                Some(CandidateHealth::Unknown) => {
+                    if fallback_unknown.is_none() {
+                        fallback_unknown = Some(c.clone());
+                    }
+                }
+                Some(CandidateHealth::Offline) => {}
+                None => {
+                    if fallback_pending.is_none() {
+                        fallback_pending = Some(c.clone());
+                    }
+                }
+            }
+        }
+        fallback_unknown.or_else(|| (self.exit_policy.mode == ExitMode::AlwaysOn).then_some(fallback_pending).flatten())
+    }
+
+    /// Where internet traffic should go.
+    ///
+    /// * `Disabled`: always `Split` (direct internet).
+    /// * `On`: route through `active_exit` once the backend confirms it is
+    ///   active and online/unknown; otherwise fall back to `Split` (direct).
+    /// * `AlwaysOn`: fail-closed — route through `active_exit` and block
+    ///   internet whenever no enabled exit node is active, except while a
+    ///   candidate profile has a login page open or all candidate profiles are
+    ///   explicitly Off.
+    fn internet_policy(&self, engine: &Engine) -> InternetPolicy {
+        match self.exit_policy.mode {
+            ExitMode::Disabled => InternetPolicy::Split,
+            ExitMode::On => {
+                let Some(exit) = &self.active_exit else { return InternetPolicy::Split };
+                let ready = engine.network(&exit.profile).is_some_and(|net| {
+                    net.exit_node.as_ref() == Some(&exit.node)
+                        && (net.self_v4.is_some() || net.self_v6.is_some())
+                        && matches!(candidate_health(engine, exit), Some(CandidateHealth::Online | CandidateHealth::Unknown))
+                });
+                if ready {
+                    InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() }
+                } else {
+                    InternetPolicy::Split
+                }
+            }
+            ExitMode::AlwaysOn => {
+                let any_ready = self.active_exit.as_ref().is_some_and(|exit| {
+                    engine.network(&exit.profile).is_some_and(|net| {
+                        net.exit_node.as_ref() == Some(&exit.node)
+                            && (net.self_v4.is_some() || net.self_v6.is_some())
+                            && matches!(candidate_health(engine, exit), Some(CandidateHealth::Online | CandidateHealth::Unknown))
+                    })
+                });
+                let login_page = !any_ready
+                    && self.exit_policy.nodes.iter().any(|c| {
+                        self.specs.get(&c.profile).map_or(true, |s| s.mode != Mode::Off)
+                            && self.status.get(&c.profile).is_some_and(|s| s.state == State::NeedsLogin && s.login_url.is_some())
+                    });
+                if login_page {
+                    return InternetPolicy::Split;
+                }
+                if let Some(exit) = &self.active_exit {
+                    let wanted = self.specs.get(&exit.profile).map_or(true, |s| s.mode != Mode::Off);
+                    if wanted {
+                        return InternetPolicy::Exit { profile: exit.profile.clone(), node: exit.node.clone() };
+                    }
+                }
+                let all_explicitly_off = !self.exit_policy.nodes.is_empty()
+                    && self.exit_policy.nodes.iter().all(|c| self.specs.get(&c.profile).is_some_and(|s| s.mode == Mode::Off));
+                if all_explicitly_off {
+                    InternetPolicy::Split
+                } else {
+                    InternetPolicy::Block
+                }
+            }
         }
     }
 }
@@ -126,6 +228,7 @@ impl EventSink for Sink {
     }
     fn network_changed(&self, _profile: &str) {
         if let Some(c) = self.controller.upgrade() {
+            let _ = c.reconcile_exit_node();
             c.check_changes();
         }
     }
@@ -195,7 +298,7 @@ impl Controller {
         for s in &specs {
             self.start_if_wanted(&s.id);
         }
-        self.apply_internet_policy();
+        let _ = self.reconcile_exit_node();
         self.check_changes();
         Ok(())
     }
@@ -206,33 +309,55 @@ impl Controller {
         self.runtime.engine_mut().update_network(id, NetworkState::default());
     }
 
-    /// Sends internet traffic through an exit node, or directly (`None`).
-    /// While the exit's network isn't connected, that traffic is blocked. The
-    /// choice is kept, but has no effect, while its profile is off or waits
-    /// for a login.
+    /// Sends internet traffic through a single exit node (`AlwaysOn`), or
+    /// directly (`None`). Kept for callers using the single-exit API.
     pub fn set_exit_node(&self, choice: Option<ExitChoice>) -> Result<(), String> {
-        let _lifecycle = self.lifecycle.lock().unwrap();
-        let backends: Vec<(String, Arc<dyn StartableBackend>)> = {
-            let mut state = self.state.lock().unwrap();
-            let previous = std::mem::replace(&mut state.exit, choice.clone());
-            let involved = |id: &str| [&previous, &choice].iter().any(|c| c.as_ref().is_some_and(|c| c.profile == id));
-            state.running.iter().filter(|(id, _)| involved(id)).map(|(id, r)| (id.clone(), r.backend.clone())).collect()
+        let policy = match choice {
+            Some(c) => ExitPolicy { mode: ExitMode::AlwaysOn, nodes: vec![c] },
+            None => ExitPolicy::default(),
         };
-        // First, so internet traffic waits while the client switches.
-        self.apply_internet_policy();
-        let mut result = Ok(());
-        for (id, b) in backends {
-            let node = choice.as_ref().filter(|c| c.profile == id).map_or("", |c| &c.node);
-            result = result.and(b.set_exit_node(node));
+        self.set_exit_policy(policy)
+    }
+
+    /// Applies an ordered exit-node policy (`Disabled` / `On` / `AlwaysOn`).
+    pub fn set_exit_policy(&self, policy: ExitPolicy) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.exit_policy = policy;
         }
+        let result = self.reconcile_exit_node();
         self.check_changes();
         result
     }
 
-    fn apply_internet_policy(&self) {
-        // Under the lock, so two threads can't apply theirs in the wrong order.
-        let state = self.state.lock().unwrap();
-        self.runtime.engine_mut().set_internet_policy(state.internet_policy());
+    /// Picks the active exit node from `exit_policy`, updates the engine's
+    /// [`InternetPolicy`], and notifies any backend whose wanted exit changed.
+    fn reconcile_exit_node(&self) -> Result<(), String> {
+        let updates: Vec<(Arc<dyn StartableBackend>, String)> = {
+            let mut state = self.state.lock().unwrap();
+            let mut engine = self.runtime.engine_mut();
+            let selected = state.select_exit(&engine);
+            state.active_exit = selected.clone();
+            let policy = state.internet_policy(&engine);
+            engine.set_internet_policy(policy);
+            drop(engine);
+
+            let mut out = Vec::new();
+            for (id, r) in &mut state.running {
+                let want = selected.as_ref().filter(|c| c.profile == *id).map_or("", |c| c.node.as_str());
+                if r.wanted_exit != want {
+                    r.wanted_exit = want.to_owned();
+                    out.push((r.backend.clone(), r.wanted_exit.clone()));
+                }
+            }
+            out
+        };
+        let mut result = Ok(());
+        for (backend, node) in updates {
+            result = result.and(backend.set_exit_node(&node));
+        }
+        result
     }
 
     fn backend_config(&self, s: &ProfileSpec) -> Value {
@@ -267,7 +392,9 @@ impl Controller {
             }
             state.generation += 1;
             // Also when there is none: the client may remember an old one.
-            let node = state.exit.as_ref().filter(|c| c.profile == id).map_or(String::new(), |c| c.node.clone());
+            let selected = state.select_exit(&self.runtime.engine());
+            state.active_exit = selected.clone();
+            let node = selected.as_ref().filter(|c| c.profile == id).map_or(String::new(), |c| c.node.clone());
             (spec, state.generation, node)
         };
         let config = self.backend_config(&spec);
@@ -277,7 +404,11 @@ impl Controller {
             .and_then(|_| (self.factory)(&self.runtime, id, &config, sink));
         let started = created.and_then(|backend| {
             self.runtime.set_backend(id, backend.clone());
-            self.state.lock().unwrap().running.insert(id.to_owned(), Running { backend: backend.clone(), config, generation });
+            self.state
+                .lock()
+                .unwrap()
+                .running
+                .insert(id.to_owned(), Running { backend: backend.clone(), config, generation, wanted_exit: node.clone() });
             self.set_state(id, State::Starting, None);
             backend.set_exit_node(&node).and(backend.start())
         });
@@ -306,7 +437,7 @@ impl Controller {
             let Some(st) = state.status.get_mut(profile) else { return };
             st.apply_event(event);
         }
-        self.apply_internet_policy();
+        let _ = self.reconcile_exit_node();
         self.check_changes();
         (self.notify)(json!({ "type": "profile", "id": profile, "event": event }));
     }
@@ -439,7 +570,7 @@ impl Controller {
             self.disconnect(id);
             self.set_state(id, State::Stopped, None);
         }
-        self.apply_internet_policy();
+        let _ = self.reconcile_exit_node();
         self.check_changes();
         let dir = self.state_dir.join(id);
         let lease = Lease::try_take(&dir); // now, before anyone else can
@@ -479,7 +610,7 @@ impl Controller {
             self.disconnect(id); // what it reported meanwhile
             let waiting = self.state.lock().unwrap().leaving.remove(id);
             self.start_if_wanted(id);
-            self.apply_internet_policy();
+            let _ = self.reconcile_exit_node();
             self.check_changes();
             waiting
         };
@@ -491,11 +622,11 @@ impl Controller {
     /// Everything a front end shows (docs/jni.md).
     pub fn status(&self) -> Status {
         // Copied first: the engine's lock must not be taken before `state`.
-        let (known, exit) = {
+        let (known, exit_policy, active_exit) = {
             let state = self.state.lock().unwrap();
-            (state.status.clone(), state.exit.clone())
+            (state.status.clone(), state.exit_policy.clone(), state.active_exit.clone())
         };
-        status::status(&self.runtime, |id| known.get(id).cloned(), exit)
+        status::status(&self.runtime, |id| known.get(id).cloned(), exit_policy, active_exit)
     }
 
     /// Measures round trips to a profile's devices. They show up in the

@@ -47,6 +47,12 @@ public final class MeshMux {
     public static native void setExitNode(long handle, String json);
 
     /**
+     * Applies an ordered exit-node policy: {"mode":"disabled"|"on"|"always_on",
+     * "nodes":[{"profile":"<id>","node":"<node id>"}]}.
+     */
+    public static native void setExitPolicy(long handle, String json);
+
+    /**
      * How the VPN interface should look now: {"mtu":1280,"addresses":[{"addr":"...","prefix_len":64}],
      * "routes":["fd..::/48",...],"dns_servers":["fd..::53"]}. Rebuild the interface whenever a
      * {"type":"vpn_config_changed"} event arrives.

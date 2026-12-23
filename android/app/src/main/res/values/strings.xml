@@ -17,7 +17,9 @@
 
     <string name="kind_netbird">NetBird</string>
     <string name="kind_tailscale">Tailscale</string>
-    <string name="profile_subtitle">%1$s · %2$s · priority %3$d</string>
+    <string name="profile_subtitle">%1$s · %2$s</string>
+    <string name="section_networks">Networks</string>
+    <string name="on_blocked_by">Can\u2019t turn On: shares addresses with %1$s</string>
     <string name="mode_off">Off</string>
     <string name="mode_qualified">Qualified</string>
     <string name="mode_on">On</string>
@@ -55,15 +57,36 @@
     <string name="main_switch">meshmux on or off</string>
 
     <string name="exit_node">Exit node</string>
-    <string name="exit_none">None: internet traffic goes out directly</string>
+    <string name="exit_nodes_title">Exit nodes</string>
+    <string name="exit_mode_disabled">Disabled</string>
+    <string name="exit_mode_on">On</string>
+    <string name="exit_mode_always_on">Always On</string>
+    <string name="exit_mode_disabled_desc">Internet traffic goes out directly.</string>
+    <string name="exit_mode_on_desc">Routes internet through the first online enabled node; falls back to direct internet if none is online.</string>
+    <string name="exit_mode_always_on_desc">Routes internet through the first online enabled node and blocks internet if none is online.</string>
+    <string name="exit_android_always_on_title">Android Always-on VPN is active</string>
+    <string name="exit_android_always_on_body">Android\u2019s Always-on VPN setting controls tunnel enforcement, so the exit-node mode switcher is disabled here. Open Android VPN settings to change it.</string>
+    <string name="exit_section_enabled">Enabled (first online is active)</string>
+    <string name="exit_section_disabled">Disabled</string>
+    <string name="exit_enabled_empty">No exit nodes enabled. Tap one below to move it to the top of Enabled.</string>
+    <string name="exit_disabled_empty">No other exit nodes offered by your connected networks.</string>
+    <string name="exit_active_badge">Active</string>
+    <string name="exit_move_to_top">Move to top of Enabled</string>
+    <string name="exit_move_to_disabled">Move to Disabled</string>
+    <string name="exit_moved_to_top">Moved %1$s to top of Enabled</string>
+    <string name="exit_disabled_sub">%1$s \u00B7 %2$s \u00B7 Tap to enable</string>
+    <string name="exit_drag_reorder">Drag to reorder</string>
+    <string name="exit_none">Disabled \u00B7 Direct internet</string>
+    <string name="exit_summary_on_waiting">On \u00B7 No enabled node online (direct)</string>
+    <string name="exit_summary_always_on_blocked">Always On \u00B7 Internet blocked (no node online)</string>
     <string name="exit_option_none">None</string>
     <string name="exit_via">%1$s \u00B7 %2$s</string>
-    <string name="exit_waiting">%1$s \u00B7 %2$s\nNot connected, so internet traffic goes out directly</string>
-    <string name="exit_blocked">%1$s \u00B7 %2$s\nNot connected yet. Internet traffic is blocked until it is</string>
-    <string name="exit_gone">%1$s \u00B7 %2$s\nNot available, so internet traffic is blocked</string>
+    <string name="exit_waiting">%1$s \u00B7 %2$s (waiting, direct internet)</string>
+    <string name="exit_blocked">%1$s \u00B7 %2$s (blocked until connected)</string>
+    <string name="exit_gone">%1$s \u00B7 %2$s (unavailable, internet blocked)</string>
     <string name="exit_no_options">None of your connected networks offers an exit node. One has to be set up in the network\'s admin panel first.</string>
-    <string name="exit_use">Use as exit node</string>
-    <string name="exit_stop">Stop using as exit node</string>
+    <string name="exit_use">Enable as top exit node</string>
+    <string name="exit_stop">Disable as exit node</string>
 
     <string name="online">Online</string>
     <string name="offline">Offline</string>
@@ -116,8 +139,23 @@
     <string name="state_needs_login">Not signed in</string>
     <string name="configure">Configure</string>
     <string name="latency">%1$d ms</string>
-    <string name="direct">direct connection</string>
-    <string name="relayed">through a relay</string>
+    <string name="direct">Direct</string>
+    <string name="relayed">Relayed</string>
+    <string name="connection_label">Connection</string>
+    <string name="connection_idle">Idle (no active session)</string>
+    <string name="connection_info_title">Connection &amp; cryptography</string>
+    <string name="connection_info_desc">Connection details</string>
+    <string name="connection_path">Path / NAT traversal</string>
+    <string name="connection_crypto">Cryptography</string>
+    <string name="connection_remote_ep">Remote endpoint</string>
+    <string name="connection_local_ep">Local endpoint</string>
+    <string name="connection_relay">Relay</string>
+    <string name="connection_ice">ICE candidates</string>
+    <string name="connection_pq">Post-quantum PSK</string>
+    <string name="connection_pq_on">Enabled (Rosenpass)</string>
+    <string name="connection_pq_off">Not enabled</string>
+    <string name="connection_handshake">Last WireGuard handshake</string>
+    <string name="connection_traffic">Traffic</string>
     <string name="latency_below_1">&lt; 1 ms</string>
 
     <string name="section_name">Name</string>
@@ -140,7 +178,8 @@
     <string name="leave">Leave</string>
     <string name="account_address">This phone is %1$s</string>
 
-    <string name="dns_title">DNS for everything else</string>
+    <string name="dns_title">Upstream DNS</string>
+    <string name="dns_info_desc">Upstream DNS details</string>
     <string name="dns_none">None</string>
     <string name="dns_none_why">There\'s no internet connection.</string>
     <string name="dns_from">Because your %1$s uses it</string>
@@ -186,6 +225,13 @@
     <string name="signing_in">Signing in</string>
     <string name="login_browser_app">Use external browser</string>
     <string name="login_browser_app_help">Opens login pages in your browser app, with the accounts you\'re already signed in to there. When off, they open in a tab inside meshmux.</string>
+    <string name="ping_frequency">Ping frequency</string>
+    <string name="ping_frequency_help">How often expanded device lists measure round-trip latency.</string>
+    <string name="ping_off">Off</string>
+    <string name="ping_5s">5s</string>
+    <string name="ping_15s">15s</string>
+    <string name="ping_30s">30s</string>
+    <string name="ping_60s">60s</string>
     <string name="troubleshooting">Troubleshooting</string>
     <string name="version">Version %1$s</string>
 

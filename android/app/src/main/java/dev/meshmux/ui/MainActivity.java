@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Menu;
 import android.view.View;
 import android.widget.TextView;
@@ -17,7 +18,6 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.ConcatAdapter;
-import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.SimpleItemAnimator;
@@ -38,6 +38,7 @@ import dev.meshmux.Repository;
 import dev.meshmux.core.NativeCore;
 import dev.meshmux.model.CoreStatus;
 import dev.meshmux.model.ExitChoice;
+import dev.meshmux.model.ExitPolicy;
 import dev.meshmux.model.Profile;
 import dev.meshmux.service.MeshMuxVpnService;
 import dev.meshmux.service.SystemVpn;
@@ -61,18 +62,23 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
     private Repository repo;
     private ProfileAdapter adapter;
     private TextView nativeBanner, errorBanner, conflictBanner, emptyText, exitText, blockedText;
-    private View blockedBanner;
+    private View blockedBanner, exitCaution;
     private MaterialSwitch mainSwitch;
     private DeviceMenu deviceMenu;
     private DnsCard dnsCard;
     /** "Block connections without VPN" is on and nothing carries the blocked traffic. */
     private boolean blocked;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private int polls;
+    private long lastPingAtMs;
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
-            if (polls++ % 3 == 0) repo.measureLatency(adapter.expanded());
+            long interval = PingPrefs.intervalMs(MainActivity.this);
+            long now = SystemClock.elapsedRealtime();
+            if (interval > 0 && now - lastPingAtMs >= interval) {
+                lastPingAtMs = now;
+                repo.measureLatency(adapter.expanded());
+            }
             dnsCard.update();
             repo.refreshStatus();
             updateBlocked();
@@ -114,12 +120,13 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         conflictBanner = header.findViewById(R.id.conflict_banner);
         emptyText = findViewById(R.id.empty_text);
         exitText = header.findViewById(R.id.exit_text);
+        exitCaution = header.findViewById(R.id.exit_caution);
         blockedBanner = header.findViewById(R.id.blocked_banner);
         blockedText = header.findViewById(R.id.blocked_text);
         mainSwitch = findViewById(R.id.main_switch);
         deviceMenu = new DeviceMenu(this, repo);
         dnsCard = new DnsCard(this, header.findViewById(R.id.dns_row));
-        header.findViewById(R.id.exit_row).setOnClickListener(v -> chooseExitNode());
+        header.findViewById(R.id.exit_row).setOnClickListener(v -> startActivity(new Intent(this, ExitNodesActivity.class)));
         header.findViewById(R.id.blocked_fix).setOnClickListener(v -> showBlockedHelp(null, null));
         mainSwitch.setOnClickListener(v -> {
             consentDeclined = false;
@@ -130,34 +137,6 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
         list.setAdapter(new ConcatAdapter(new HeaderAdapter(header), adapter));
         // Status refreshes every POLL_MS; without this every card fades each time.
         ((SimpleItemAnimator) list.getItemAnimator()).setSupportsChangeAnimations(false);
-        new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0) {
-            @Override
-            public int getMovementFlags(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder vh) {
-                return vh instanceof ProfileAdapter.Holder ? super.getMovementFlags(rv, vh) : 0;
-            }
-
-            @Override
-            public boolean canDropOver(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder from,
-                    @NonNull RecyclerView.ViewHolder to) {
-                return to instanceof ProfileAdapter.Holder;
-            }
-
-            @Override
-            public boolean onMove(RecyclerView rv, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
-                adapter.moveVisual(from.getBindingAdapterPosition(), to.getBindingAdapterPosition());
-                return true;
-            }
-
-            @Override
-            public void onSwiped(RecyclerView.ViewHolder vh, int direction) {
-            }
-
-            @Override
-            public void clearView(RecyclerView rv, RecyclerView.ViewHolder vh) {
-                super.clearView(rv, vh);
-                adapter.commitDrag();
-            }
-        }).attachToRecyclerView(list);
 
         ExtendedFloatingActionButton add = findViewById(R.id.add_profile);
         add.setOnClickListener(v -> startActivity(new Intent(this, EditProfileActivity.class)));
@@ -182,7 +161,7 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
             syncService();
             updateBlocked();
         });
-        repo.exitNode().observe(this, x -> updateExit());
+        repo.exitPolicy().observe(this, x -> updateExit());
         repo.status().observe(this, s -> {
             adapter.setStatus(s);
             continueLogin(s);
@@ -281,60 +260,36 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
     // ---- exit node ----
 
     private void updateExit() {
-        ExitChoice x = repo.exitNode().getValue();
-        if (x == null) {
-            exitText.setText(R.string.exit_none);
-            return;
-        }
+        ExitPolicy policy = repo.currentExitPolicy();
         CoreStatus s = repo.status().getValue();
         CoreStatus.Exit state = s == null ? null : s.exit;
-        CoreStatus.ProfileStatus network = s == null ? null : s.get(x.profile);
-        boolean offline = network != null && Boolean.FALSE.equals(network.exitOnline(x.node));
-        boolean gone = network != null && network.connected() && (offline || state != null && !state.offered);
-        int text;
-        if (state == null || !state.active && !state.blocked) text = R.string.exit_waiting;
-        else if (gone) text = R.string.exit_gone;
-        else text = state.active ? R.string.exit_via : R.string.exit_blocked;
-        exitText.setText(getString(text, x.name, nameOf(x.profile)));
-    }
+        boolean lockdown = SystemVpn.blocksOtherTraffic();
 
-    private void chooseExitNode() {
-        List<ExitChoice> choices = new ArrayList<>();
-        List<CharSequence> labels = new ArrayList<>();
-        choices.add(null);
-        labels.add(getString(R.string.exit_option_none));
-        ExitChoice current = repo.exitNode().getValue();
-        int checked = 0;
-        CoreStatus s = repo.status().getValue();
-        List<Profile> ps = repo.profiles().getValue();
-        if (s != null && ps != null) {
-            for (Profile p : ps) {
-                CoreStatus.ProfileStatus st = s.get(p.id);
-                if (st == null) continue;
-                for (CoreStatus.ExitNode x : st.exitNodes) {
-                    if (current != null && current.profile.equals(p.id) && current.node.equals(x.id)) checked = choices.size();
-                    choices.add(new ExitChoice(p.id, x.id, x.name));
-                    String label = getString(R.string.exit_via, x.name, p.displayName());
-                    Boolean online = st.exitOnline(x.id);
-                    labels.add(online == null ? label
-                            : getString(R.string.exit_via, label, getString(online ? R.string.online : R.string.offline)));
-                }
-            }
-        }
-        if (current != null && checked == 0) { // its network isn't connected; keep it selectable
-            checked = choices.size();
-            choices.add(current);
-            labels.add(getString(R.string.exit_via, current.name, nameOf(current.profile)));
-        }
-        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this).setTitle(R.string.exit_node);
-        if (choices.size() == 1) {
-            b.setMessage(R.string.exit_no_options).setPositiveButton(android.R.string.ok, null).show();
+        if (policy.isDisabled()) {
+            exitText.setText(R.string.exit_none);
+            exitCaution.setVisibility(lockdown ? View.VISIBLE : View.GONE);
             return;
         }
-        b.setSingleChoiceItems(labels.toArray(new CharSequence[0]), checked, (dialog, which) -> {
-            repo.setExitNode(choices.get(which));
-            dialog.dismiss();
-        }).show();
+        if (state != null && state.active && state.profile != null && !state.profile.isEmpty()) {
+            String nodeName = state.name != null && !state.name.isEmpty() ? state.name : state.node;
+            String modeLabel = getString(policy.isAlwaysOn() ? R.string.exit_mode_always_on : R.string.exit_mode_on);
+            exitText.setText(modeLabel + " \u00B7 " + getString(R.string.exit_via, nodeName, nameOf(state.profile)));
+            exitCaution.setVisibility(View.GONE);
+            return;
+        }
+        if (policy.isAlwaysOn()) {
+            if (state != null && state.profile != null && !state.profile.isEmpty()) {
+                String nodeName = state.name != null && !state.name.isEmpty() ? state.name : state.node;
+                exitText.setText(getString(state.blocked ? R.string.exit_blocked : R.string.exit_waiting,
+                        nodeName, nameOf(state.profile)));
+            } else {
+                exitText.setText(R.string.exit_summary_always_on_blocked);
+            }
+            exitCaution.setVisibility(View.VISIBLE);
+        } else {
+            exitText.setText(R.string.exit_summary_on_waiting);
+            exitCaution.setVisibility(lockdown ? View.VISIBLE : View.GONE);
+        }
     }
 
     // ---- Android's own VPN switches ----
@@ -398,11 +353,6 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
     public void onModeChanged(Profile p, String mode) {
         consentDeclined = false;
         repo.setMode(p.id, mode);
-    }
-
-    @Override
-    public void onMove(int from, int to) {
-        repo.move(from, to);
     }
 
     @Override
@@ -471,6 +421,9 @@ public final class MainActivity extends BaseActivity implements ProfileAdapter.C
 
     @Override
     public void onExpanded(Profile p) {
-        repo.measureLatency(Collections.singleton(p.id));
+        if (PingPrefs.intervalMs(this) > 0) {
+            lastPingAtMs = SystemClock.elapsedRealtime();
+            repo.measureLatency(Collections.singleton(p.id));
+        }
     }
 }

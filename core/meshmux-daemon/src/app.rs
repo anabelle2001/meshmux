@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use meshmux::runtime::TunDevice;
 use meshmux::{Mode, MIN_MTU};
-use meshmux_host::{go_factory, Config as HostConfig, Controller, ExitChoice, SignOut};
+use meshmux_host::{go_factory, Config as HostConfig, Controller, ExitMode, ExitPolicy, SignOut};
 use serde_json::{json, Value};
 
 use crate::config::Store;
@@ -28,8 +28,8 @@ pub struct App {
     checked: Instant,
     dns_domains: Vec<String>,
     upstream: Upstream,
-    /// The choice last given to the controller.
-    exit_node: Option<ExitChoice>,
+    /// The exit policy last given to the controller.
+    exit_policy: ExitPolicy,
     /// The sign-out of a profile that is being removed.
     removing: Option<SignOut>,
     /// See [`Profile::login_pages`], by profile id.
@@ -97,7 +97,7 @@ impl App {
             checked: Instant::now(),
             dns_domains: Vec::new(),
             upstream,
-            exit_node: None,
+            exit_policy: ExitPolicy::default(),
             removing: None,
             login_pages: HashMap::new(),
             log: VecDeque::new(),
@@ -132,9 +132,9 @@ impl App {
 
     fn apply_profiles(&mut self) {
         // First, so that internet traffic is held back from the start.
-        if self.store.config.exit_node != self.exit_node {
-            self.exit_node = self.store.config.exit_node.clone();
-            if let Err(e) = self.controller.set_exit_node(self.exit_node.clone()) {
+        if self.store.config.exit_policy != self.exit_policy {
+            self.exit_policy = self.store.config.exit_policy.clone();
+            if let Err(e) = self.controller.set_exit_policy(self.exit_policy.clone()) {
                 self.note(e);
             }
         }
@@ -281,7 +281,10 @@ impl App {
             let id = self.store.config.profiles[self.store.find(profile)?].id.clone();
             return self.controller.login(&id).map(|_| json!("getting a login page"));
         }
-        if matches!(req, Request::ExitNode { node: Some(_), .. }) && !self.system.can_use_exit_node() {
+        if (matches!(req, Request::ExitNode { node: Some(_), .. })
+            || matches!(req, Request::ExitPolicy { mode, .. } if *mode != ExitMode::Disabled))
+            && !self.system.can_use_exit_node()
+        {
             return Err("exit nodes don't work on this system yet".into());
         }
         let removed = match req {
@@ -296,10 +299,10 @@ impl App {
         }
         self.apply_profiles();
         self.apply_network();
-        match (req, self.internet_problem()) {
-            (Request::ExitNode { node: Some(_), .. }, Some(problem)) => {
-                Err(format!("{msg}, but internet traffic may still go out directly ({problem})"))
-            }
+        let enabling_exit = matches!(req, Request::ExitNode { node: Some(_), .. })
+            || matches!(req, Request::ExitPolicy { mode, .. } if *mode != ExitMode::Disabled);
+        match (enabling_exit, self.internet_problem()) {
+            (true, Some(problem)) => Err(format!("{msg}, but internet traffic may still go out directly ({problem})")),
             _ => Ok(json!(msg)),
         }
     }
@@ -358,6 +361,7 @@ impl App {
             conflicts: core.conflicts,
             problems: self.problems.clone(),
             can_use_exit_node: self.system.can_use_exit_node(),
+            exit_policy: core.exit_policy,
             exit_node: core.exit_node.map(|status| Exit { status, problem: self.internet_problem().cloned() }),
         }
     }

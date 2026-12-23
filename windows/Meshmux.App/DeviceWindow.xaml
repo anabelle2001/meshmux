@@ -23,6 +23,14 @@
                 <StackPanel x:Name="AddressList" />
             </Border>
 
+            <!-- Connection & cryptography details -->
+            <Expander x:Name="ConnectionExpander" Header="Connection &amp; cryptography" IsExpanded="False" Margin="0,0,0,14">
+                <Border Background="{StaticResource SubtleSurfaceBrush}" BorderBrush="{StaticResource CardBorderBrush}"
+                        BorderThickness="1" CornerRadius="8" Padding="14,10" Margin="0,6,0,0">
+                    <TextBlock x:Name="ConnectionDetailsText" FontSize="12.5" TextWrapping="Wrap" />
+                </Border>
+            </Expander>
+
             <!-- Collision / Override section -->
             <Border x:Name="CollisionCard" Visibility="Collapsed" Background="{StaticResource WarnSurfaceBrush}"
                     BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,14">

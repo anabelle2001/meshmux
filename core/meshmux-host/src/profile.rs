@@ -43,6 +43,31 @@ pub struct ExitChoice {
     pub node: String,
 }
 
+/// How exit-node routing behaves for internet traffic.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitMode {
+    /// Never route internet traffic through an exit node.
+    #[default]
+    Disabled,
+    /// Route internet traffic through the first online enabled exit node, and
+    /// fall back to direct internet if none is available.
+    On,
+    /// Fail-closed: route internet traffic through the first online enabled
+    /// exit node, and block internet traffic whenever none is active.
+    AlwaysOn,
+}
+
+/// Ordered exit-node preference list and mode.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExitPolicy {
+    #[serde(default)]
+    pub mode: ExitMode,
+    /// Enabled exit nodes in preference order; the first online one is active.
+    #[serde(default)]
+    pub nodes: Vec<ExitChoice>,
+}
+
 /// Profile ids become directory names, and those directories get deleted:
 /// nothing may point outside the state directory, or at all of it.
 pub fn valid_id(id: &str) -> bool {

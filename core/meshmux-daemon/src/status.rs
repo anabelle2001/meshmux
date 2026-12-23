@@ -2,7 +2,7 @@
 //! status plus what only the daemon's configuration knows.
 
 use meshmux::{Conflict, Kind, Mode};
-use meshmux_host::{Device, ExitStatus, ProfileStatus, State};
+use meshmux_host::{Device, ExitPolicy, ExitStatus, ProfileStatus, State};
 use serde::{Deserialize, Serialize};
 
 use crate::config::select;
@@ -14,6 +14,8 @@ pub struct DaemonStatus {
     pub profiles: Vec<Profile>,
     pub conflicts: Vec<Conflict>,
     pub exit_node: Option<Exit>,
+    #[serde(default)]
+    pub exit_policy: ExitPolicy,
     /// What couldn't be set up on this machine. It is tried again.
     #[serde(default)]
     pub problems: Vec<String>,

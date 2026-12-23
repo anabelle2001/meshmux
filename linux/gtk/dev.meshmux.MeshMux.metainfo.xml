@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.meshmux.MeshMux</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>MeshMux</name>
+  <summary>Connect several NetBird and Tailscale accounts through one VPN tunnel</summary>
+  <description>
+    <p>
+      MeshMux lets you connect to any number of NetBird and Tailscale accounts at the same time
+      through a single Linux VPN tunnel. Manage per-network exposure modes (Off, Partial/Qualified,
+      and On), resolve peer address collisions, inspect WireGuard and NAT traversal details, and
+      configure prioritized exit node policies.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.meshmux.MeshMux.desktop</launchable>
+  <url type="homepage">https://github.com/meshmux/meshmux</url>
+  <developer id="dev.meshmux">
+    <name>meshmux</name>
+  </developer>
+  <provides>
+    <binary>meshmux-gtk</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.4" date="2026-12-23">
+      <description>
+        <p>Initial native GTK4 and Libadwaita Linux desktop client.</p>
+      </description>
+    </release>
+  </releases>
+</component>

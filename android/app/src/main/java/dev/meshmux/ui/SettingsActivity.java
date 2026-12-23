@@ -54,6 +54,23 @@ public final class SettingsActivity extends BaseActivity {
         browserApp.setChecked(Browser.loginInBrowserApp(this));
         browserApp.setOnCheckedChangeListener((v, on) -> Browser.setLoginInBrowserApp(this, on));
 
+        MaterialButtonToggleGroup pingFreq = findViewById(R.id.ping_frequency);
+        long pingMs = PingPrefs.intervalMs(this);
+        pingFreq.check(pingMs <= 0 ? R.id.ping_off
+                : pingMs <= 5_000 ? R.id.ping_5s
+                : pingMs <= 15_000 ? R.id.ping_15s
+                : pingMs <= 30_000 ? R.id.ping_30s
+                : R.id.ping_60s);
+        pingFreq.addOnButtonCheckedListener((g, id, checked) -> {
+            if (!checked) return;
+            long ms = id == R.id.ping_off ? PingPrefs.OFF
+                    : id == R.id.ping_5s ? 5_000L
+                    : id == R.id.ping_15s ? 15_000L
+                    : id == R.id.ping_30s ? 30_000L
+                    : 60_000L;
+            PingPrefs.setIntervalMs(this, ms);
+        });
+
         findViewById(R.id.logs).setOnClickListener(v -> startActivity(new Intent(this, LogsActivity.class)));
         findViewById(R.id.connection_check).setOnClickListener(
                 v -> startActivity(new Intent(this, ConnectionCheckActivity.class)));

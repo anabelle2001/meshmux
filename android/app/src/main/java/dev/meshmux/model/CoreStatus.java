@@ -23,6 +23,8 @@ public final class CoreStatus {
         public final Account account;
         public final List<Device> devices;
         public final List<ExitNode> exitNodes;
+        /** Other currently-On profiles sharing addresses with this profile. */
+        public final List<OnBlocker> onBlockedBy;
 
         ProfileStatus(JSONObject o) throws JSONException {
             id = o.getString("id");
@@ -36,6 +38,7 @@ public final class CoreStatus {
             account = a == null ? null : new Account(optStr(a, "name"), a.optBoolean("sso"));
             devices = list(o, "devices", Device::new);
             exitNodes = list(o, "exit_nodes", ExitNode::new);
+            onBlockedBy = list(o, "on_blocked_by", OnBlocker::new);
         }
 
         public boolean connected() {
@@ -112,6 +115,8 @@ public final class CoreStatus {
         /** {@link Profile#QUALIFIED_DEVICE}, {@link Profile#IGNORE_DEVICE} or null. */
         public final String override;
         public final List<Collision> collisions;
+        /** Transport, NAT traversal and crypto metadata, or null if unavailable. */
+        public final ConnectionInfo connection;
 
         Device(JSONObject o) throws JSONException {
             id = o.getString("id");
@@ -129,6 +134,8 @@ public final class CoreStatus {
             latencyMs = o.has("latency_ms") && !o.isNull("latency_ms") ? o.getDouble("latency_ms") : null;
             override = optStr(o, "override");
             collisions = list(o, "collisions", Collision::new);
+            JSONObject ci = o.optJSONObject("connection");
+            connection = ci == null ? null : new ConnectionInfo(ci);
         }
 
         /** An address collision the user hasn't decided about. */
@@ -141,6 +148,40 @@ public final class CoreStatus {
             if (override != null) return false;
             for (Collision c : collisions) if (c.addresses.contains(address)) return true;
             return false;
+        }
+    }
+
+    /** Transport, NAT traversal and crypto details for a peer connection. */
+    public static final class ConnectionInfo {
+        public final String protocol, crypto, natTraversal, localEndpoint, remoteEndpoint, relay;
+        public final String localIceType, remoteIceType;
+        public final Boolean postQuantum;
+        public final Long lastHandshake, rxBytes, txBytes;
+
+        ConnectionInfo(JSONObject o) {
+            protocol = optStr(o, "protocol");
+            crypto = optStr(o, "crypto");
+            natTraversal = optStr(o, "nat_traversal");
+            localEndpoint = optStr(o, "local_endpoint");
+            remoteEndpoint = optStr(o, "remote_endpoint");
+            relay = optStr(o, "relay");
+            localIceType = optStr(o, "local_ice_type");
+            remoteIceType = optStr(o, "remote_ice_type");
+            postQuantum = o.has("post_quantum") && !o.isNull("post_quantum") ? o.optBoolean("post_quantum") : null;
+            lastHandshake = o.has("last_handshake") && !o.isNull("last_handshake") ? o.optLong("last_handshake") : null;
+            rxBytes = o.has("rx_bytes") && !o.isNull("rx_bytes") ? o.optLong("rx_bytes") : null;
+            txBytes = o.has("tx_bytes") && !o.isNull("tx_bytes") ? o.optLong("tx_bytes") : null;
+        }
+    }
+
+    /** Another On profile whose shared addresses prevent this profile from turning fully On. */
+    public static final class OnBlocker {
+        public final String profile;
+        public final List<String> addresses;
+
+        OnBlocker(JSONObject o) throws JSONException {
+            profile = o.getString("profile");
+            addresses = strings(o, "addrs");
         }
     }
 
@@ -174,6 +215,7 @@ public final class CoreStatus {
 
     /** The exit node in use. */
     public static final class Exit {
+        public final String profile, node, name;
         /** Internet traffic is going into that network. */
         public final boolean active;
         /** Not active, and internet traffic is held back until it is. */
@@ -182,6 +224,9 @@ public final class CoreStatus {
         public final boolean offered;
 
         Exit(JSONObject o) {
+            profile = optStr(o, "profile");
+            node = optStr(o, "node");
+            name = optStr(o, "name");
             active = o.optBoolean("active");
             blocked = o.optBoolean("blocked");
             offered = o.optBoolean("offered");

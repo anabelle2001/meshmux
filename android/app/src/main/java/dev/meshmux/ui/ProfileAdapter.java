@@ -29,8 +29,6 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     interface Callbacks {
         void onModeChanged(Profile p, String mode);
 
-        void onMove(int from, int to);
-
         void onEdit(Profile p);
 
         void onLogin(Profile p);
@@ -48,14 +46,12 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     private CoreStatus status = CoreStatus.EMPTY;
     private final Set<String> expanded = new HashSet<>(); // profiles whose peer list is shown
     private boolean enabled = true;
-    private int dragFrom = -1, dragTo = -1;
 
     ProfileAdapter(Callbacks callbacks) {
         this.callbacks = callbacks;
     }
 
     void setProfiles(List<Profile> ps) {
-        if (dragFrom >= 0) return; // don't fight an ongoing drag; the commit brings a fresh list
         profiles = new ArrayList<>(ps);
         notifyDataSetChanged();
     }
@@ -78,23 +74,12 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
 
     void setStatus(CoreStatus s) {
         status = s == null ? CoreStatus.EMPTY : s;
-        if (dragFrom < 0) notifyItemRangeChanged(0, profiles.size());
+        notifyItemRangeChanged(0, profiles.size());
     }
 
-    /** During a drag: only moves rows on screen. */
-    void moveVisual(int from, int to) {
-        if (from < 0 || to < 0) return;
-        if (dragFrom < 0) dragFrom = from;
-        dragTo = to;
-        Collections.swap(profiles, from, to);
-        notifyItemMoved(from, to);
-    }
-
-    /** Drag finished: persist the new order. */
-    void commitDrag() {
-        int from = dragFrom, to = dragTo;
-        dragFrom = dragTo = -1;
-        if (from >= 0 && to >= 0 && from != to) callbacks.onMove(from, to);
+    private String profileName(String id) {
+        for (Profile p : profiles) if (p.id.equals(id)) return p.displayName();
+        return id;
     }
 
     @Override
@@ -110,18 +95,18 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
 
     @Override
     public void onBindViewHolder(@NonNull Holder h, int position) {
-        h.bind(profiles.get(position), position);
+        h.bind(profiles.get(position));
     }
 
     final class Holder extends RecyclerView.ViewHolder {
-        final TextView name, subtitle, statusText;
+        final TextView name, subtitle, statusText, onBlockedNote;
         final LinearLayout devices;
         final View devicesHeader, devicesDivider;
         final TextView devicesTitle;
-        final ImageView devicesArrow, dot;
+        final ImageView devicesArrow;
         final View gear, statusRow;
         final MaterialButtonToggleGroup mode;
-        final MaterialButton login, up, down;
+        final MaterialButton modeOn, login;
         boolean binding;
         Profile profile;
 
@@ -130,7 +115,7 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             name = v.findViewById(R.id.name);
             subtitle = v.findViewById(R.id.subtitle);
             statusText = v.findViewById(R.id.status);
-            dot = v.findViewById(R.id.dot);
+            onBlockedNote = v.findViewById(R.id.on_blocked_note);
             gear = v.findViewById(R.id.configure);
             statusRow = v.findViewById(R.id.status_row);
             devices = v.findViewById(R.id.devices);
@@ -139,9 +124,8 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
             devicesTitle = v.findViewById(R.id.devices_title);
             devicesArrow = v.findViewById(R.id.devices_arrow);
             mode = v.findViewById(R.id.mode);
+            modeOn = v.findViewById(R.id.mode_on);
             login = v.findViewById(R.id.login);
-            up = v.findViewById(R.id.move_up);
-            down = v.findViewById(R.id.move_down);
             v.setOnClickListener(x -> callbacks.onEdit(profile));
             gear.setOnClickListener(x -> callbacks.onEdit(profile));
             mode.addOnButtonCheckedListener((group, id, checked) -> {
@@ -150,33 +134,35 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
                         : id == R.id.mode_qualified ? Profile.MODE_QUALIFIED : Profile.MODE_OFF;
                 callbacks.onModeChanged(profile, m);
             });
-            up.setOnClickListener(x -> {
-                int p = getBindingAdapterPosition();
-                if (p > 0) callbacks.onMove(p, p - 1);
-            });
-            down.setOnClickListener(x -> {
-                int p = getBindingAdapterPosition();
-                if (p >= 0 && p < profiles.size() - 1) callbacks.onMove(p, p + 1);
-            });
         }
 
-        void bind(Profile p, int position) {
+        void bind(Profile p) {
             Context c = itemView.getContext();
             profile = p;
             binding = true;
-            name.setText(p.displayName());
+
+            CoreStatus.ProfileStatus s = status.get(p.id);
+            bindTitleWithDot(c, p, s);
             String kind = c.getString(p.isNetbird() ? R.string.kind_netbird : R.string.kind_tailscale);
-            subtitle.setText(c.getString(R.string.profile_subtitle, kind, p.label, position + 1));
+            subtitle.setText(c.getString(R.string.profile_subtitle, kind, p.label));
+
             int checked = Profile.MODE_ON.equals(p.mode) ? R.id.mode_on
                     : Profile.MODE_QUALIFIED.equals(p.mode) ? R.id.mode_qualified : R.id.mode_off;
             mode.check(checked);
-            up.setEnabled(position > 0);
-            down.setEnabled(position < profiles.size() - 1);
 
-            CoreStatus.ProfileStatus s = status.get(p.id);
+            boolean onBlocked = s != null && !s.onBlockedBy.isEmpty() && !Profile.MODE_ON.equals(p.mode);
+            modeOn.setEnabled(!onBlocked);
+            if (onBlocked) {
+                List<String> names = new ArrayList<>();
+                for (CoreStatus.OnBlocker b : s.onBlockedBy) names.add(profileName(b.profile));
+                onBlockedNote.setText(c.getString(R.string.on_blocked_by, String.join(", ", names)));
+                onBlockedNote.setVisibility(View.VISIBLE);
+            } else {
+                onBlockedNote.setVisibility(View.GONE);
+            }
+
             boolean hasPeers = hasDevices(p, s);
             boolean open = hasPeers && expanded.contains(p.id);
-            bindDot(c, p, s);
             String text = describe(c, p, s);
             statusText.setText(text);
             devicesHeader.setVisibility(hasPeers ? View.VISIBLE : View.GONE);
@@ -205,16 +191,21 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
         }
 
         /** Green: connected. Red: needs the user. Gray: off, or still on its way. */
-        void bindDot(Context c, Profile p, CoreStatus.ProfileStatus s) {
+        void bindTitleWithDot(Context c, Profile p, CoreStatus.ProfileStatus s) {
             boolean off = !enabled || s == null || Profile.MODE_OFF.equals(p.mode);
             boolean green = !off && s.connected(), red = !off && s.failed();
-            dot.setImageResource(green ? R.drawable.status_online : red ? R.drawable.status_failed : R.drawable.status_offline);
-            dot.setContentDescription(c.getString(green ? R.string.state_connected : red ? R.string.state_failed
-                    : off ? R.string.state_off : R.string.state_connecting));
+            int color = green ? StatusDotSpan.COLOR_ONLINE
+                    : red ? StatusDotSpan.COLOR_FAILED : StatusDotSpan.COLOR_OFFLINE;
+            int gapPx = Math.round(6 * c.getResources().getDisplayMetrics().density);
+            name.setText(StatusDotSpan.afterLabel(p.displayName(), color, true, gapPx));
+            String stateDesc = c.getString(green ? R.string.state_connected : red ? R.string.state_failed
+                    : off ? R.string.state_off : R.string.state_connecting);
+            name.setContentDescription(p.displayName() + ", " + stateDesc);
         }
 
         /** Reuses the rows from last time; the list is rebound on every status change. */
         void bindDevices(Profile p, List<CoreStatus.Device> list) {
+            int gapPx = Math.round(8 * devices.getResources().getDisplayMetrics().density);
             while (devices.getChildCount() > list.size()) devices.removeViewAt(devices.getChildCount() - 1);
             for (int i = 0; i < list.size(); i++) {
                 View row = devices.getChildAt(i);
@@ -225,9 +216,9 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
                 }
                 CoreStatus.Device d = list.get(i);
                 DeviceRow r = (DeviceRow) row.getTag();
-                r.name.setText(d.dns == null ? d.name : d.dns);
-                r.online.setImageResource(DeviceMenu.onlineIcon(d));
-                r.online.setContentDescription(devices.getContext().getString(DeviceMenu.onlineText(d)));
+                String label = d.dns == null ? d.name : d.dns;
+                r.name.setText(StatusDotSpan.beforeLabel(label, DeviceMenu.onlineColor(d), DeviceMenu.onlineFilled(d), gapPx));
+                r.name.setContentDescription(label + ", " + devices.getContext().getString(DeviceMenu.onlineText(d)));
                 r.latency.setText(DeviceMenu.latency(devices.getContext(), d));
                 r.collision.setVisibility(d.needsDecision() ? View.VISIBLE : View.GONE);
                 r.collision.setOnClickListener(x -> callbacks.onCollision(p, d));
@@ -237,12 +228,10 @@ final class ProfileAdapter extends RecyclerView.Adapter<ProfileAdapter.Holder> {
     }
 
     private static final class DeviceRow {
-        final ImageView online;
         final TextView name, latency;
         final View collision;
 
         DeviceRow(View v) {
-            online = v.findViewById(R.id.online);
             name = v.findViewById(R.id.device_name);
             latency = v.findViewById(R.id.latency);
             collision = v.findViewById(R.id.collision);

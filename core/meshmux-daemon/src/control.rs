@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use meshmux::{Kind, Mode, PeerOverride};
-use meshmux_host::ExitChoice;
+use meshmux_host::{ExitChoice, ExitMode, ExitPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -77,6 +77,12 @@ pub enum Request {
         profile: Option<String>,
         node: Option<String>,
     },
+    /// Replaces the ordered exit-node policy (`Disabled | On | AlwaysOn`).
+    ExitPolicy {
+        mode: ExitMode,
+        #[serde(default)]
+        nodes: Vec<ExitChoice>,
+    },
     /// `choice: None` goes back to the default.
     Device {
         profile: String,
@@ -106,6 +112,28 @@ fn change(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Re
         }
         Request::Mode { profile, mode } => {
             let i = store.find(profile)?;
+            if *mode == Mode::On {
+                let id = &store.config.profiles[i].id;
+                if let Some(st) = status.and_then(|s| s.by_id(id)) {
+                    if !st.status.on_blocked_by.is_empty() {
+                        let details: Vec<String> = st
+                            .status
+                            .on_blocked_by
+                            .iter()
+                            .map(|b| {
+                                let other = status.map_or(b.profile.as_str(), |s| s.name_of(&b.profile));
+                                let addrs: Vec<String> = b.addrs.iter().take(3).map(|a| a.to_string()).collect();
+                                format!("{other} ({})", addrs.join(", "))
+                            })
+                            .collect();
+                        return Err(format!(
+                            "cannot turn {} fully On: colliding addresses with {}. Use Qualified/Partial mode or turn the other network off/qualified first.",
+                            store.config.profiles[i].name,
+                            details.join("; ")
+                        ));
+                    }
+                }
+            }
             let p = &mut store.config.profiles[i];
             p.mode = *mode;
             format!("{} is now {mode:?}", p.name)
@@ -117,6 +145,7 @@ fn change(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Re
         Request::Remove { profile } => {
             let i = store.find(profile)?;
             let p = store.config.profiles.remove(i);
+            store.config.exit_policy.nodes.retain(|e| e.profile != p.id);
             if store.config.exit_node.as_ref().is_some_and(|e| e.profile == p.id) {
                 store.config.exit_node = None;
             }
@@ -137,13 +166,34 @@ fn change(store: &mut Store, status: Option<&DaemonStatus>, req: &Request) -> Re
         }
         Request::ExitNode { node: None, .. } => {
             store.config.exit_node = None;
+            store.config.exit_policy.mode = ExitMode::Disabled;
             "no exit node: internet traffic goes out directly".into()
         }
         Request::ExitNode { profile, node: Some(node) } => {
             let status = status.ok_or("meshmux isn't running, so the exit nodes aren't known")?;
             let (choice, label) = find_exit_node(store, status, profile.as_deref(), node)?;
-            store.config.exit_node = Some(choice);
+            store.config.exit_node = None;
+            store.config.exit_policy.nodes.retain(|c| c != &choice);
+            store.config.exit_policy.nodes.insert(0, choice);
+            if store.config.exit_policy.mode == ExitMode::Disabled {
+                store.config.exit_policy.mode = ExitMode::AlwaysOn;
+            }
             format!("the exit node is now {label}")
+        }
+        Request::ExitPolicy { mode, nodes } => {
+            let mut unique = Vec::new();
+            for n in nodes {
+                if !unique.contains(n) {
+                    unique.push(n.clone());
+                }
+            }
+            store.config.exit_node = None;
+            store.config.exit_policy = ExitPolicy { mode: *mode, nodes: unique };
+            match mode {
+                ExitMode::Disabled => "exit nodes disabled: internet traffic goes out directly".into(),
+                ExitMode::On => format!("exit nodes on ({} enabled)", store.config.exit_policy.nodes.len()),
+                ExitMode::AlwaysOn => format!("exit nodes always on ({} enabled)", store.config.exit_policy.nodes.len()),
+            }
         }
         Request::Device { profile, device, choice } => {
             let i = store.find(profile)?;
@@ -327,12 +377,13 @@ mod tests {
         assert!(apply(&mut s, Some(&st), &req(None, "gw")).unwrap_err().contains("--profile"));
         assert!(apply(&mut s, Some(&st), &req(None, "nope")).is_err());
         apply(&mut s, Some(&st), &req(Some("home"), "gw")).unwrap();
-        let chosen = s.config.exit_node.clone().unwrap();
+        let chosen = s.config.exit_policy.nodes.first().cloned().unwrap();
         assert_eq!((chosen.profile, chosen.node.as_str()), (s.config.profiles[1].id.clone(), "gw-id"));
+        assert_eq!(s.config.exit_policy.mode, ExitMode::AlwaysOn);
         // Removing its profile drops the choice; it survives a reload until then.
-        assert!(Store::open(&s.dir).unwrap().config.exit_node.is_some());
+        assert!(!Store::open(&s.dir).unwrap().config.exit_policy.nodes.is_empty());
         apply(&mut s, None, &Request::Remove { profile: "home".into() }).unwrap();
-        assert!(s.config.exit_node.is_none());
+        assert!(s.config.exit_policy.nodes.is_empty());
     }
 
     #[test]

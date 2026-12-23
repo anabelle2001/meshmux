@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if command -v ldconfig >/dev/null 2>&1; then
+    ldconfig || true
+fi
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
