@@ -1,9 +1,6 @@
 name: Linux Packages (DEB & RPM)
 
 on:
-  push:
-    tags:
-      - "v*"
   pull_request:
     paths:
       - "linux/gtk/**"
@@ -15,12 +12,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Package version override (default: tag or 0.3.5)"
+        description: "Package version override (default: 0.3.5)"
         required: false
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   gtk-check:
@@ -66,11 +63,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install packaging tools (dpkg-deb, rpm, patchelf)
+      - name: Install packaging tools (dpkg-deb, patchelf)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dpkg-dev rpm patchelf pkg-config
+            dpkg-dev patchelf pkg-config
 
       - name: Resolve package version
         id: ver
@@ -98,10 +95,7 @@ jobs:
             dpkg-deb -I "$f"
             dpkg-deb -c "$f"
           done
-          for f in dist/linux-packages/*.rpm; do
-            echo "=== $f ==="
-            rpm -qp --info --requires --list "$f"
-          done
+          ls -lh dist/linux-packages/*.rpm
 
       - name: Upload package artifacts
         uses: actions/upload-artifact@v4

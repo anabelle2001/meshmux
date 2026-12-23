@@ -1,0 +1,327 @@
+name: Release (Linux DEB/RPM, Windows, Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version override (default: tag or 0.3.5)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux DEB & RPM (amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux packaging and GTK4 validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev patchelf pkg-config \
+            python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 \
+            desktop-file-utils appstream
+
+      - name: Validate GTK4 client and desktop metadata
+        run: |
+          ./linux/gtk/meshmux-gtk --check-imports
+          python3 -m unittest discover -s linux/gtk/tests -v
+          desktop-file-validate linux/gtk/dev.meshmux.MeshMux.desktop
+          appstreamcli validate --no-net linux/gtk/dev.meshmux.MeshMux.metainfo.xml
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            v="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.3.5"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build .deb (dpkg-deb) and .rpm (fedora:latest container)
+        run: |
+          ./scripts/build-linux-packages.sh \
+            --version "${{ steps.ver.outputs.version }}" \
+            --arch amd64 \
+            --out-dir dist/linux-packages
+
+      - name: Upload Linux package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: dist/linux-packages/*
+
+  test-install-debian:
+    name: Verify APT Install (debian:latest)
+    needs: build-linux
+    runs-on: ubuntu-latest
+    container:
+      image: debian:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: packages
+
+      - name: Install .deb packages via APT and verify
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            ./packages/meshmux_*_amd64.deb ./packages/meshmux-gtk_*_all.deb
+          meshmux --help
+          meshmux-gtk --check-imports
+          test -f /usr/lib/systemd/system/meshmux.service
+          test -f /usr/share/polkit-1/rules.d/50-meshmux.rules
+          test -f /usr/lib/sysctl.d/90-meshmux.conf
+          test -f /usr/lib/NetworkManager/conf.d/90-meshmux-nm.conf
+          test -f /usr/lib/systemd/network/50-meshmux.network
+          getent passwd meshmux
+
+  test-install-fedora:
+    name: Verify DNF Install (fedora:latest)
+    needs: build-linux
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: packages
+
+      - name: Install .rpm packages via DNF and verify
+        run: |
+          dnf install -y ./packages/meshmux-*.x86_64.rpm ./packages/meshmux-gtk-*.noarch.rpm
+          meshmux --help
+          meshmux-gtk --check-imports
+          test -f /usr/lib/systemd/system/meshmux.service
+          test -f /usr/share/polkit-1/rules.d/50-meshmux.rules
+          test -f /usr/lib/sysctl.d/90-meshmux.conf
+          test -f /usr/lib/NetworkManager/conf.d/90-meshmux-nm.conf
+          test -f /usr/lib/systemd/network/50-meshmux.network
+          getent passwd meshmux
+
+  build-windows:
+    name: Build Windows 11 Installer & Portable ZIP (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnullvm
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install llvm-mingw and Wintun 0.14.1
+        run: |
+          tools="$HOME/.cache/meshmux-tools"
+          mkdir -p "$tools/llvm-mingw" "$tools/wintun"
+          curl -fsSL -o /tmp/llvm-mingw.tar.xz \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          tar -xJf /tmp/llvm-mingw.tar.xz -C "$tools/llvm-mingw" --strip-components=1
+          rm -f /tmp/llvm-mingw.tar.xz
+
+          curl -fsSL -o /tmp/wintun.zip "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          unzip -q /tmp/wintun.zip -d "$tools/wintun"
+          rm -f /tmp/wintun.zip
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            v="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.3.5"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Run Windows protocol unit tests
+        run: dotnet run --project windows/Meshmux.Client.Tests/Meshmux.Client.Tests.csproj -c Release
+
+      - name: Build Windows installer and portable ZIP
+        env:
+          MESHMUX_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ./scripts/build-windows.sh
+          mkdir -p dist/windows
+          cp "build/windows/meshmux-${MESHMUX_VERSION}-setup.exe" dist/windows/
+          cp "build/windows/meshmux-${MESHMUX_VERSION}-windows-x64.zip" dist/windows/
+          ls -lh dist/windows/
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/windows/*
+
+  build-android:
+    name: Build Signed Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK 37 and NDK 28.2.13676358
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          PLATFORM_PKG="$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.0)?' | head -n 1 || true)"
+          PLATFORM_PKG="${PLATFORM_PKG:-platforms;android-37.0}"
+          echo "Installing $PLATFORM_PKG, build-tools;37.0.0, ndk;28.2.13676358"
+          "$SDKMANAGER" "$PLATFORM_PKG" "build-tools;37.0.0" "ndk;28.2.13676358"
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            v="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="0.3.5"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android Go and Rust native libraries (arm64-v8a)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          ./scripts/build-go.sh arm64-v8a
+          ABIS="arm64-v8a" ./scripts/build-rust.sh
+
+      - name: Configure release signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" ]]; then
+            echo "Missing Android signing secrets in 'release' environment." >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          cat > android/keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/release.keystore
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          EOF
+
+      - name: Run Android unit tests and assemble signed release APK
+        run: |
+          (cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease -Pabi=arm64-v8a)
+          mkdir -p dist/android
+          apk="dist/android/meshmux-${{ steps.ver.outputs.version }}-arm64-v8a.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          ls -lh "$apk"
+
+      - name: Remove temporary signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore" android/keystore.properties
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-arm64
+          path: dist/android/*
+
+  publish-release:
+    name: Publish GitHub Release & Repo Metadata
+    needs: [build-linux, test-install-debian, test-install-fedora, build-windows, build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: incoming
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and APT/DNF repo metadata
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c
+
+          (cd incoming && sha256sum * > SHA256SUMS.txt)
+          cat incoming/SHA256SUMS.txt
+
+          mkdir -p repo/apt/pool/main repo/rpm
+          cp incoming/*.deb repo/apt/pool/main/
+          cp incoming/*.rpm repo/rpm/
+          (
+            cd repo/apt
+            apt-ftparchive packages pool/main > Packages
+            gzip -9c Packages > Packages.gz
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="meshmux" \
+              -o APT::FTPArchive::Release::Label="meshmux" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64 all" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release . > Release
+          )
+          createrepo_c repo/rpm
+
+      - name: Upload APT & DNF repo metadata bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-package-repos
+          path: repo/
+
+      - name: Create and populate GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "meshmux ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
+          gh release upload "${GITHUB_REF_NAME}" incoming/* --clobber
