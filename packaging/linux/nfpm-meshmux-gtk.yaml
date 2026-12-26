@@ -21,6 +21,8 @@ overrides:
       - python3-gi
       - gir1.2-gtk-4.0
       - gir1.2-adw-1
+      - pkexec
+      - acl
   rpm:
     depends:
       - meshmux
@@ -28,6 +30,8 @@ overrides:
       - python3-gobject
       - gtk4
       - libadwaita
+      - polkit
+      - acl
 
 contents:
   - src: linux/gtk/meshmux-gtk
@@ -36,6 +40,14 @@ contents:
       mode: 0755
   - src: linux/gtk/meshmux_gtk/*.py
     dst: /usr/lib/meshmux-gtk/meshmux_gtk
+    file_info:
+      mode: 0644
+  - src: packaging/linux/polkit/meshmux-*
+    dst: /usr/lib/meshmux-gtk/polkit
+    file_info:
+      mode: 0755
+  - src: packaging/linux/dev.meshmux.policy
+    dst: /usr/share/polkit-1/actions/dev.meshmux.policy
     file_info:
       mode: 0644
   - src: linux/gtk/dev.meshmux.MeshMux.desktop

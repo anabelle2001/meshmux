@@ -1,0 +1,138 @@
+#!/usr/bin/python3
+"""Hardened root helper invoked via pkexec by meshmux-gtk.
+
+Only performs fixed, non-parameterized privileged actions on behalf of the
+invoking user identified by PKEXEC_UID:
+  - start-service         : start meshmux.service and wait for control.sock
+  - use-socket            : grant temporary ACL access to /run/meshmux/control.sock
+  - start-and-use-socket  : start meshmux.service then grant temporary ACL access
+  - configure             : no-op (Polkit authorization check only)
+  - add-group             : add invoking user to the "meshmux" group (+ immediate ACL)
+"""
+
+from __future__ import annotations
+
+import grp
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import sys
+import time
+
+SERVICE_NAME = "meshmux.service"
+GROUP_NAME = "meshmux"
+RUNTIME_DIR = Path("/run/meshmux")
+CONTROL_SOCKET = RUNTIME_DIR / "control.sock"
+SOCKET_WAIT_SECONDS = 6.0
+
+
+def _fail(msg: str, code: int = 1) -> int:
+    print(f"meshmux-polkit-helper: {msg}", file=sys.stderr)
+    return code
+
+
+def _invoking_username() -> str:
+    raw_uid = os.environ.get("PKEXEC_UID", "").strip()
+    if not raw_uid.isdigit():
+        raise ValueError("PKEXEC_UID is missing or invalid")
+    uid = int(raw_uid)
+    if uid <= 0:
+        raise ValueError("Refusing to modify privileges for uid 0")
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError as exc:
+        raise ValueError(f"Unknown invoking uid {uid}") from exc
+    return pw.pw_name
+
+
+def _run_cmd(argv: list[str]) -> None:
+    res = subprocess.run(argv, check=False, capture_output=True, text=True)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or f"exit status {res.returncode}").strip()
+        raise RuntimeError(f"{' '.join(argv)} failed: {detail}")
+
+
+def _start_service() -> None:
+    systemctl = shutil.which("systemctl") or "/usr/bin/systemctl"
+    _run_cmd([systemctl, "start", SERVICE_NAME])
+
+    deadline = time.monotonic() + SOCKET_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if CONTROL_SOCKET.exists():
+            return
+        time.sleep(0.1)
+
+
+def _grant_socket_acl(username: str, require_exists: bool = True) -> None:
+    if not CONTROL_SOCKET.exists():
+        if require_exists:
+            raise RuntimeError(f"{CONTROL_SOCKET} does not exist")
+        return
+    setfacl = shutil.which("setfacl")
+    if not setfacl:
+        raise RuntimeError("setfacl (acl package) is not installed")
+    _run_cmd([setfacl, "-m", f"u:{username}:x", str(RUNTIME_DIR)])
+    _run_cmd([setfacl, "-m", f"u:{username}:rw", str(CONTROL_SOCKET)])
+
+
+def _add_user_to_group(username: str) -> None:
+    try:
+        grp.getgrnam(GROUP_NAME)
+    except KeyError as exc:
+        raise RuntimeError(f'Group "{GROUP_NAME}" does not exist on this system') from exc
+
+    usermod = shutil.which("usermod") or "/usr/sbin/usermod"
+    _run_cmd([usermod, "-aG", GROUP_NAME, username])
+
+    # Also grant immediate session ACL if the socket already exists so the user
+    # does not lose access before logging out and back in.
+    if CONTROL_SOCKET.exists() and shutil.which("setfacl"):
+        try:
+            _grant_socket_acl(username, require_exists=False)
+        except RuntimeError:
+            pass
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        return _fail("usage: meshmux-polkit-helper <action>", code=2)
+
+    action = argv[1]
+    if action not in (
+        "start-service",
+        "use-socket",
+        "start-and-use-socket",
+        "configure",
+        "add-group",
+    ):
+        return _fail(f"unknown action: {action}", code=2)
+
+    if os.geteuid() != 0:
+        return _fail("must be invoked as root via pkexec", code=1)
+
+    if action == "configure":
+        return 0
+
+    try:
+        if action == "start-service":
+            _start_service()
+            return 0
+
+        username = _invoking_username()
+        if action == "use-socket":
+            _grant_socket_acl(username, require_exists=True)
+        elif action == "start-and-use-socket":
+            _start_service()
+            _grant_socket_acl(username, require_exists=True)
+        elif action == "add-group":
+            _add_user_to_group(username)
+    except Exception as exc:
+        return _fail(str(exc), code=1)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

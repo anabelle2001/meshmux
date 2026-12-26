@@ -171,12 +171,16 @@ EOF
         "$d2/DEBIAN" \
         "$d2/usr/bin" \
         "$d2/usr/lib/meshmux-gtk/meshmux_gtk" \
+        "$d2/usr/lib/meshmux-gtk/polkit" \
+        "$d2/usr/share/polkit-1/actions" \
         "$d2/usr/share/applications" \
         "$d2/usr/share/icons/hicolor/scalable/apps" \
         "$d2/usr/share/metainfo"
 
     install -m 0755 "$root/linux/gtk/meshmux-gtk" "$d2/usr/bin/meshmux-gtk"
     install -m 0644 "$root/linux/gtk"/meshmux_gtk/*.py "$d2/usr/lib/meshmux-gtk/meshmux_gtk/"
+    install -m 0755 "$root/packaging/linux"/polkit/meshmux-* "$d2/usr/lib/meshmux-gtk/polkit/"
+    install -m 0644 "$root/packaging/linux/dev.meshmux.policy" "$d2/usr/share/polkit-1/actions/dev.meshmux.policy"
     install -m 0644 "$root/linux/gtk/dev.meshmux.MeshMux.desktop" "$d2/usr/share/applications/dev.meshmux.MeshMux.desktop"
     install -m 0644 "$root/linux/gtk/dev.meshmux.MeshMux.svg" "$d2/usr/share/icons/hicolor/scalable/apps/dev.meshmux.MeshMux.svg"
     install -m 0644 "$root/linux/gtk/dev.meshmux.MeshMux.metainfo.xml" "$d2/usr/share/metainfo/dev.meshmux.MeshMux.metainfo.xml"
@@ -190,7 +194,7 @@ Maintainer: meshmux maintainers <maintainers@meshmux.dev>
 Installed-Size: ${installed_kb}
 Section: net
 Priority: optional
-Depends: meshmux, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Depends: meshmux, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, pkexec, acl
 Homepage: https://github.com/meshmux/meshmux
 Description: Native GNOME / GTK4 + Libadwaita desktop client for meshmux
  Graphical client for managing multiple NetBird and Tailscale profiles,

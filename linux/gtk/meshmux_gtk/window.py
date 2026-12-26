@@ -16,6 +16,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from . import APP_ID, APP_NAME, __version__
 from .client import (
     AUTO_PING_INTERVALS,
+    SYSTEM_SOCKET,
     DaemonCommandError,
     DaemonStatus,
     DaemonUnavailableError,
@@ -30,6 +31,19 @@ from .client import (
 from .device_dialog import DeviceInfoDialog
 from .dialogs import AddNetworkDialog, ManageNetworkDialog
 from .exit_page import ExitNodesPage
+from .polkit import (
+    ElevationAction,
+    ElevationPlan,
+    PolkitError,
+    add_group_message,
+    build_launch_plan,
+    current_username,
+    effective_authenticate_on_launch,
+    probe_startup_state,
+    run_add_to_group,
+    run_elevation,
+    user_in_meshmux_group,
+)
 
 APP_CSS = """
 .meshmux-pill {
@@ -101,10 +115,13 @@ class MeshMuxWindow(Adw.ApplicationWindow):
         self._settings = GtkSettings.load()
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="meshmux-io")
         self._poll_in_flight = False
+        self._elevation_in_flight = False
+        self._startup_authorized = False
         self._status: Optional[DaemonStatus] = None
         self._last_raw_json: Optional[str] = None
         self._last_error: Optional[DaemonUnavailableError] = None
         self._updating_controls = False
+        self._updating_auth_check = False
 
         # Preserve expander & search state across status refreshes
         self._expanded_profiles: set[str] = set()
@@ -119,7 +136,7 @@ class MeshMuxWindow(Adw.ApplicationWindow):
         self._apply_auto_ping_timer()
 
         self.connect("close-request", self._on_close_request)
-        self._schedule_poll(immediate=True)
+        self._run_startup_elevation()
 
     def _build_ui(self) -> None:
         self._toast_overlay = Adw.ToastOverlay()
@@ -167,8 +184,8 @@ class MeshMuxWindow(Adw.ApplicationWindow):
 
         # Global daemon disconnect / warning banner
         self._conn_banner = Adw.Banner()
-        self._conn_banner.set_button_label("Retry")
-        self._conn_banner.connect("button-clicked", lambda *_: self._poll_now())
+        self._conn_banner.set_button_label("Retry Elevation…")
+        self._conn_banner.connect("button-clicked", lambda *_: self._run_startup_elevation())
         self._conn_banner.set_revealed(False)
 
         # Bottom switcher bar for narrow windows
@@ -211,11 +228,11 @@ class MeshMuxWindow(Adw.ApplicationWindow):
         self._networks_stack = Gtk.Stack()
         self._networks_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
 
-        # 1. Connecting / Offline status page
+        # 1. Connecting / Waiting / Offline status page
         self._offline_page = Adw.StatusPage(
-            icon_name="network-offline-symbolic",
-            title="Cannot Connect to meshmux Daemon",
-            description="Checking daemon socket…",
+            icon_name="dialog-password-symbolic",
+            title="Connecting to meshmux",
+            description="Checking meshmux service and permissions…",
         )
         offline_actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         offline_actions.set_halign(Gtk.Align.CENTER)
@@ -227,12 +244,13 @@ class MeshMuxWindow(Adw.ApplicationWindow):
         self._offline_instructions.set_justify(Gtk.Justification.CENTER)
         offline_actions.append(self._offline_instructions)
 
-        retry_btn = Gtk.Button(label="Retry Connection")
-        retry_btn.add_css_class("pill")
-        retry_btn.add_css_class("suggested-action")
-        retry_btn.set_halign(Gtk.Align.CENTER)
-        retry_btn.connect("clicked", lambda *_: self._poll_now())
-        offline_actions.append(retry_btn)
+        self._offline_retry_btn = Gtk.Button(label="Retry Elevation…")
+        self._offline_retry_btn.add_css_class("pill")
+        self._offline_retry_btn.add_css_class("suggested-action")
+        self._offline_retry_btn.set_halign(Gtk.Align.CENTER)
+        self._offline_retry_btn.set_visible(False)
+        self._offline_retry_btn.connect("clicked", lambda *_: self._run_startup_elevation())
+        offline_actions.append(self._offline_retry_btn)
 
         self._offline_page.set_child(offline_actions)
         self._networks_stack.add_named(self._offline_page, "offline")
@@ -266,6 +284,42 @@ class MeshMuxWindow(Adw.ApplicationWindow):
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         page = Adw.PreferencesPage()
+
+        # Access & Security
+        access_group = Adw.PreferencesGroup(
+            title="Access & Security",
+            description="Control Polkit authentication on launch and group permissions.",
+        )
+
+        auth_row = Adw.ActionRow(
+            title="Authenticate on launch",
+            subtitle=(
+                'Always prompt Polkit on launch regardless of permissions '
+                '(shows "configure meshmux" when service and socket are already accessible).'
+            ),
+        )
+        self._auth_launch_check = Gtk.CheckButton()
+        self._auth_launch_check.set_valign(Gtk.Align.CENTER)
+        self._updating_auth_check = True
+        try:
+            self._auth_launch_check.set_active(
+                effective_authenticate_on_launch(self._settings.authenticate_on_launch)
+            )
+        finally:
+            self._updating_auth_check = False
+        self._auth_launch_check.connect("toggled", self._on_auth_on_launch_toggled)
+        auth_row.add_prefix(self._auth_launch_check)
+        auth_row.set_activatable_widget(self._auth_launch_check)
+        access_group.add(auth_row)
+
+        self._group_status_row = Adw.ActionRow(
+            title="Group Membership",
+            subtitle="",
+        )
+        self._group_status_row.add_css_class("property")
+        access_group.add(self._group_status_row)
+        self._refresh_group_status()
+        page.add(access_group)
 
         # Auto-ping preference
         mon_group = Adw.PreferencesGroup(
@@ -417,6 +471,100 @@ class MeshMuxWindow(Adw.ApplicationWindow):
         cb(arg)
         return False
 
+    def _is_custom_socket(self) -> bool:
+        return (
+            self._client.socket_override is not None
+            and self._client.socket_override.resolve() != SYSTEM_SOCKET
+        )
+
+    def _run_startup_elevation(self) -> None:
+        if self._elevation_in_flight:
+            return
+        self._elevation_in_flight = True
+        self._startup_authorized = False
+
+        if self._poll_source_id is not None:
+            GLib.source_remove(self._poll_source_id)
+            self._poll_source_id = None
+
+        self._conn_banner.set_revealed(False)
+        self._offline_retry_btn.set_visible(False)
+        self._offline_page.set_icon_name("dialog-password-symbolic")
+        self._offline_page.set_title("Authenticating…")
+        self._offline_page.set_description("Checking meshmux service and permissions…")
+        self._offline_instructions.set_markup("")
+        self._networks_stack.set_visible_child_name("offline")
+
+        custom_sock = self._is_custom_socket()
+        auth_setting = self._settings.authenticate_on_launch
+
+        def worker() -> ElevationPlan:
+            if custom_sock:
+                plan = build_launch_plan(
+                    service_running=True,
+                    socket_accessible=True,
+                    authenticate_on_launch=auth_setting,
+                )
+            else:
+                probe = probe_startup_state(SYSTEM_SOCKET)
+                plan = build_launch_plan(
+                    service_running=probe.service_running,
+                    socket_accessible=probe.socket_accessible,
+                    authenticate_on_launch=effective_authenticate_on_launch(auth_setting),
+                )
+
+            if plan.action is not None:
+                GLib.idle_add(self._set_waiting_description, plan.message or "")
+                run_elevation(plan.action)
+            return plan
+
+        def on_ok(_plan: ElevationPlan) -> None:
+            self._elevation_in_flight = False
+            self._startup_authorized = True
+            self._refresh_group_status()
+            self._schedule_poll(immediate=True)
+
+        def on_err(exc: Exception) -> None:
+            self._elevation_in_flight = False
+            self._startup_authorized = False
+            self._on_elevation_error(exc)
+
+        self._run_async(worker, on_success=on_ok, on_error=on_err)
+
+    def _set_waiting_description(self, message: str) -> bool:
+        if self._elevation_in_flight and message:
+            self._offline_page.set_description(message)
+        return False
+
+    def _on_elevation_error(self, exc: Exception) -> None:
+        self._status = None
+        self._last_raw_json = None
+        self._copy_json_btn.set_sensitive(False)
+        self._add_btn.set_sensitive(False)
+        self._ping_btn.set_sensitive(False)
+        self._master_switch.set_sensitive(False)
+        self._exit_page.update_status(None)
+
+        cancelled = isinstance(exc, PolkitError) and exc.cancelled
+        if cancelled:
+            self._offline_page.set_icon_name("dialog-password-symbolic")
+            self._offline_page.set_title("Elevation Cancelled")
+            self._offline_page.set_description(
+                "Authentication is required to connect to meshmux."
+            )
+            self._offline_instructions.set_markup("")
+            self._daemon_state_row.set_subtitle("Elevation cancelled")
+        else:
+            self._offline_page.set_icon_name("dialog-error-symbolic")
+            self._offline_page.set_title("Elevation Failed")
+            self._offline_page.set_description(str(exc))
+            self._offline_instructions.set_markup("")
+            self._daemon_state_row.set_subtitle(f"Elevation failed: {exc}")
+
+        self._offline_retry_btn.set_label("Retry Elevation…")
+        self._offline_retry_btn.set_visible(True)
+        self._networks_stack.set_visible_child_name("offline")
+
     def _schedule_poll(self, immediate: bool = False) -> None:
         if immediate:
             self._poll_now()
@@ -424,11 +572,13 @@ class MeshMuxWindow(Adw.ApplicationWindow):
             self._poll_source_id = GLib.timeout_add_seconds(2, self._on_poll_tick)
 
     def _on_poll_tick(self) -> bool:
+        if not self._startup_authorized or self._elevation_in_flight:
+            return False
         self._poll_now()
         return True
 
     def _poll_now(self) -> None:
-        if self._poll_in_flight:
+        if self._poll_in_flight or self._elevation_in_flight:
             return
         self._poll_in_flight = True
         self._run_async(
@@ -485,37 +635,36 @@ class MeshMuxWindow(Adw.ApplicationWindow):
             if exc.permission_denied:
                 self._daemon_state_row.set_subtitle("Permission denied on socket")
                 self._conn_banner.set_title(
-                    f"Permission denied on {exc.socket_path}. Add your user to the meshmux group."
+                    f"Cannot access {exc.socket_path}. Elevation required to continue."
                 )
-                self._offline_page.set_title("Permission Denied")
+                self._offline_page.set_icon_name("dialog-password-symbolic")
+                self._offline_page.set_title("Elevation Required")
                 self._offline_page.set_description(
-                    f"Your user cannot access {exc.socket_path}."
+                    f"Elevation required to use {exc.socket_path}"
                 )
-                self._offline_instructions.set_markup(
-                    "Grant access by adding your account to the <b>meshmux</b> group, then log out and back in:\n\n"
-                    "<tt>sudo usermod -aG meshmux $USER</tt>"
-                )
+                self._offline_instructions.set_markup("")
             else:
                 self._daemon_state_row.set_subtitle("Daemon not running")
                 self._conn_banner.set_title(
-                    "meshmux daemon is not running. Start meshmux.service to connect."
+                    "meshmux.service is not running. Elevate to start the service."
                 )
-                self._offline_page.set_title("meshmux Daemon Not Running")
+                self._offline_page.set_icon_name("network-offline-symbolic")
+                self._offline_page.set_title("meshmux Service Stopped")
                 self._offline_page.set_description(
                     f"Could not connect to {exc.socket_path}."
                 )
-                self._offline_instructions.set_markup(
-                    "Start the system service:\n"
-                    "<tt>sudo systemctl enable --now meshmux.service</tt>\n\n"
-                    "If you installed the package for the first time, add your user to the <b>meshmux</b> group:\n"
-                    "<tt>sudo usermod -aG meshmux $USER</tt>"
-                )
+                self._offline_instructions.set_markup("")
+            self._offline_retry_btn.set_label("Retry Elevation…")
+            self._offline_retry_btn.set_visible(True)
         else:
             self._daemon_state_row.set_subtitle(f"Error: {exc}")
             self._conn_banner.set_title(str(exc))
+            self._offline_page.set_icon_name("dialog-error-symbolic")
             self._offline_page.set_title("Daemon Error")
             self._offline_page.set_description(str(exc))
             self._offline_instructions.set_markup("")
+            self._offline_retry_btn.set_label("Retry Elevation…")
+            self._offline_retry_btn.set_visible(True)
 
         self._conn_banner.set_revealed(True)
         self._networks_stack.set_visible_child_name("offline")
@@ -959,6 +1108,69 @@ class MeshMuxWindow(Adw.ApplicationWindow):
             on_success=lambda _r: self._after_mutation("Pinged peers" if notify else None),
             on_error=self._on_mutation_error if notify else (lambda _e: None),
         )
+
+    def _refresh_group_status(self) -> None:
+        user = current_username()
+        in_group = user_in_meshmux_group(user)
+        if in_group:
+            self._group_status_row.set_subtitle(f'{user} · Member of "meshmux" group')
+        else:
+            self._group_status_row.set_subtitle(f'{user} · Not in "meshmux" group')
+
+    def _on_auth_on_launch_toggled(self, check: Gtk.CheckButton) -> None:
+        if self._updating_auth_check:
+            return
+        want_auth = check.get_active()
+        if want_auth:
+            self._settings.authenticate_on_launch = True
+            try:
+                self._settings.save()
+            except OSError as exc:
+                self._show_toast(f"Could not save settings: {exc}")
+                return
+            self._show_toast("Will authenticate via Polkit on launch")
+            return
+
+        # User unchecked "Authenticate on launch":
+        # If not in the "meshmux" group, prompt Polkit to add them first.
+        user = current_username()
+        if user_in_meshmux_group(user):
+            self._settings.authenticate_on_launch = False
+            try:
+                self._settings.save()
+            except OSError as exc:
+                self._show_toast(f"Could not save settings: {exc}")
+                return
+            self._show_toast("Disabled launch authentication")
+            return
+
+        check.set_sensitive(False)
+        self._show_toast(add_group_message(user))
+
+        def on_group_added(_res: Any) -> None:
+            check.set_sensitive(True)
+            self._settings.authenticate_on_launch = False
+            try:
+                self._settings.save()
+            except OSError as exc:
+                self._show_toast(f"Added to group, but failed to save settings: {exc}")
+            else:
+                self._show_toast(f'Added "{user}" to the "meshmux" group')
+            self._refresh_group_status()
+
+        def on_group_error(exc: Exception) -> None:
+            check.set_sensitive(True)
+            self._updating_auth_check = True
+            try:
+                check.set_active(True)
+            finally:
+                self._updating_auth_check = False
+            if isinstance(exc, PolkitError) and exc.cancelled:
+                self._show_toast("Cancelled — kept Authenticate on launch enabled")
+            else:
+                self._show_toast(str(exc))
+
+        self._run_async(run_add_to_group, on_success=on_group_added, on_error=on_group_error)
 
     def _on_autoping_changed(self, row: Adw.ComboRow, _pspec: Any) -> None:
         idx = row.get_selected()
