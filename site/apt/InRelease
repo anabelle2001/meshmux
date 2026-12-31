@@ -1,0 +1,39 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Architectures: amd64 all
+Codename: stable
+Date: Thu, 31 Dec 2026 18:12:54 +0000
+Label: MeshMux
+Origin: MeshMux
+Suite: stable
+MD5Sum:
+ 724141c87fb7cf4deaaa5c794fe7c537             1714 Packages
+ 80cfaae67bc1c4cd1abbaa0bcd56ee32              937 Packages.gz
+ 5073e190ad871233bdfd17ef4018294b              125 Release
+SHA1:
+ 0b482819626a4448e9e3d57625a3a88488fd0b50             1714 Packages
+ 04c4dde2509a380d32fb7f6ad6d418881e35d847              937 Packages.gz
+ e901e01835379978889bc0857037e84cd83a7cde              125 Release
+SHA256:
+ 047bcbfb04f03d06ed4b2fa7ea05c814c0a212ff010a6209aa2d4b7fd5c58320             1714 Packages
+ 320d8095125fa55ebe46483e8b7f4ffac8dfb574c6bdfc1ed98fe9b009c84f18              937 Packages.gz
+ 7ed1b41855fd050ed04e86a4fddbb625347c0071508bd061b30ecd3f1f162ee0              125 Release
+SHA512:
+ a69710828a347244244da7c460ad5bb1ca680e7a01c19548d6206a1da032e882ff2b0ddeab16187b99c7d3d231bf6b5a6465d08d5609e1d4caaeb866a07df3f7             1714 Packages
+ 9c62f7bdf9b187e120e2ee814c0579177f3efb3fabcef83e6437c7c203e19a4c9ab26bc06f694266fa31a60e837f79076adb0391e27962ced8f45911aabc175d              937 Packages.gz
+ cd75d040c7b790d8f5894051915be66714665deb22a415bd606ff7462c00c4d4e5f1307080f7d9272c8fb03804f058b852afc10eb8891fcad764302c686d3606              125 Release
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAEBCAAdFiEELvSeln8JEGT2IoszLIPQOSskIxkFAms2myYACgkQLIPQOSsk
+IxkfQAv7BawcSE354kmrjYF5k2iiME1Y15RGVCx6fArzf3zCuhOp7mRuXvY+CnrQ
+nOfNkC+Mxs6oLHY0AI2ok+2HM3z0BOeD5Z8KCp36Psa1bYy4r0FbJpRRhL9PXDES
+/eWoiw6XxKOAD4infqvJzN/hbu98Ay8rwjNiTRCcnUiI+zH3uJvv4gI8WWatrlSk
+w8nDYPjfjjlHnwEXUuhPh3L3lqMphv7dTPq5cW4fOMI/DQhaPIluSeznO2ADFzII
+y9Y56b7smOOUkDrc5DqR/L4Uz6NJv/1naPA6nf0EzrSoWv3XdbK/zaQd9SJOmVJA
+Xgg7WBs585HTOlAv/f8WC9sdS4GNujMY8Kr+4qM6+JSNY2GHhs7IvnW9MfDLLAQJ
+iN05CjuhuyxJcA1AuROf5Df9W7122z8yUUPzbhECIzS/dQbauFD9q7Y9WvVoi2np
+RQ/G9SCQAZndMZWkuAtmoOxvNAyEa4NDCZgSA3LAZ5zexi9WqZeTfdXY/TUqZr1o
+DyqY623B
+=+o9S
+-----END PGP SIGNATURE-----

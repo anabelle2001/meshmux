@@ -1,0 +1,7 @@
+[meshmux]
+name=MeshMux stable
+baseurl=https://anabelle2001.github.io/meshmux/rpm/
+enabled=1
+repo_gpgcheck=1
+gpgcheck=1
+gpgkey=https://anabelle2001.github.io/meshmux/meshmux-linux.asc

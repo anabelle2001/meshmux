@@ -1,0 +1,24 @@
+name: Seed signed Linux repositories
+on:
+  push:
+    branches: [linux-package-pages-seed]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: linux-repository-pages
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: site
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+        id: pages

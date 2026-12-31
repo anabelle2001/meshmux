@@ -1,0 +1,39 @@
+Package: meshmux-gtk
+Architecture: all
+Version: 0.3.5-1
+Priority: optional
+Section: net
+Maintainer: meshmux maintainers <maintainers@meshmux.dev>
+Installed-Size: 176
+Depends: meshmux, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Filename: pool/main/meshmux-gtk_0.3.5-1_all.deb
+Size: 23252
+MD5sum: 33b7e89fe2b3e1e3065d4cd2b29eef6b
+SHA1: e4d9f303e9f53e6bd1876fab269c1be331a30cec
+SHA256: 58f9cb35dba5d0786e73ed347b951e9621693b2e06c16c99ea2d793abf9a6a2a
+SHA512: 71e063cec0ed2ab2aacc38ab685f3f02fefdb1a7dbb548adb5ba89a76de34937fff3cb4432f484c937218eeb4fb0ee3bcf58350d421f98bee7dd76dc9c8d656a
+Homepage: https://github.com/meshmux/meshmux
+Description: Native GNOME / GTK4 + Libadwaita desktop client for meshmux
+ Graphical client for managing multiple NetBird and Tailscale profiles,
+ device addresses, collision resolution, and prioritized exit node policies.
+
+Package: meshmux
+Architecture: amd64
+Version: 0.3.5-1
+Priority: optional
+Section: net
+Maintainer: meshmux maintainers <maintainers@meshmux.dev>
+Installed-Size: 63560
+Depends: iproute2
+Recommends: systemd-resolved, polkitd
+Filename: pool/main/meshmux_0.3.5-1_amd64.deb
+Size: 17984420
+MD5sum: 3fee36ce4d109c5260104966aee257ec
+SHA1: db6ed0b502b7fdf9b0a0105b83ebad6c4a37693a
+SHA256: fdf47c635ad3a677d36b28686d3ad7e764431c532594292dfc47ab3e06540c4f
+SHA512: 97e6c0898cd148591f4aeb6421bbc340ac33b6ebcb52e17d3d6c1d71f1739bff863362783e540823fe05ac40fbd8e99cee18e2795805cf339e3d2cd6e5ce8df0
+Homepage: https://github.com/meshmux/meshmux
+Description: Multi-network NetBird and Tailscale VPN daemon, CLI, and TUI
+ Connect to several NetBird and Tailscale accounts at the same time through
+ one Linux TUN interface, with per-network isolation and exit-node failover.
+
