@@ -1,0 +1,96 @@
+name: Publish Linux repositories
+
+on:
+  workflow_run:
+    workflows: ["Release (Linux DEB/RPM, Windows, Android)"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'anabelle2001/meshmux' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-24.04
+    environment: linux-repository-signing
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.packages.outputs.tag }}
+    steps:
+      # workflow_run is privileged. Never check out the triggering run's ref
+      # or execute or unpack its artifacts.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify release and download published packages
+        id: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          tag=$(bash scripts/fetch-linux-release.sh "$RUNNER_TEMP/packages" "$RELEASE_RUN_ID")
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - name: Install repository tools
+        if: steps.packages.outputs.tag != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm
+      - name: Sign packages and repository metadata
+        if: steps.packages.outputs.tag != ''
+        env:
+          LINUX_REPOSITORY_SIGNING_KEY: ${{ secrets.LINUX_REPOSITORY_SIGNING_KEY }}
+        run: |
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill all; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s' "${LINUX_REPOSITORY_SIGNING_KEY:?Missing signing key}" |
+            gpg --batch --import
+          unset LINUX_REPOSITORY_SIGNING_KEY
+          bash scripts/build-linux-repositories.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/site"
+      - name: Upload Pages artifact
+        if: steps.packages.outputs.tag != ''
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: sign
+    if: needs.sign.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: linux-repository-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Confirm release is still current
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_TAG: ${{ needs.sign.outputs.tag }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+            --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          if [[ "$latest" == "$SIGNED_TAG" ]]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping $SIGNED_TAG because the latest stable release is $latest."
+          fi
+      - name: Deploy Linux repositories
+        if: steps.current.outputs.deploy == 'true'
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        id: pages
