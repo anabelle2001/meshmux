@@ -18,6 +18,11 @@ address clashes. Internet traffic can go through an exit node of any profile.
 See [docs/design.md](docs/design.md) for how it works and
 [docs/jni.md](docs/jni.md) for the app/core interface.
 
+## Installing on Linux
+
+Install the daemon and GTK app through the [signed APT and DNF repositories](docs/linux-repositories.md)
+on x86-64 Debian or Fedora. New stable releases arrive through normal package updates.
+
 ## Layout
 
 * `core/`: Rust workspace. `meshmux` is the reusable networking core;
