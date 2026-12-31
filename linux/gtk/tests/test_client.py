@@ -329,12 +329,20 @@ class ProtocolAndModelTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "gtk.json"
-            self.assertEqual(GtkSettings.load(cfg).auto_ping_interval, 0)
-            GtkSettings(auto_ping_interval=15).save(cfg)
-            self.assertEqual(GtkSettings.load(cfg).auto_ping_interval, 15)
-            # Invalid value falls back to 0
-            cfg.write_text('{"auto_ping_interval": 999}', encoding="utf-8")
-            self.assertEqual(GtkSettings.load(cfg).auto_ping_interval, 0)
+            loaded_default = GtkSettings.load(cfg)
+            self.assertEqual(loaded_default.auto_ping_interval, 0)
+            self.assertFalse(loaded_default.authenticate_on_launch)
+
+            GtkSettings(auto_ping_interval=15, authenticate_on_launch=True).save(cfg)
+            loaded = GtkSettings.load(cfg)
+            self.assertEqual(loaded.auto_ping_interval, 15)
+            self.assertTrue(loaded.authenticate_on_launch)
+
+            # Invalid values fall back safely
+            cfg.write_text('{"auto_ping_interval": 999, "authenticate_on_launch": "yes"}', encoding="utf-8")
+            loaded_bad = GtkSettings.load(cfg)
+            self.assertEqual(loaded_bad.auto_ping_interval, 0)
+            self.assertFalse(loaded_bad.authenticate_on_launch)
 
     def test_socket_discovery_order(self) -> None:
         old_sock = os.environ.get("MESHMUX_SOCKET")

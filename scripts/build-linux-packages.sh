@@ -5,7 +5,7 @@
 #   scripts/build-linux-packages.sh [options]
 #
 # Options:
-#   --version VER     Package version (default: $MESHMUX_VERSION or 0.3.5)
+#   --version VER     Package version (default: $MESHMUX_VERSION or 0.3.6)
 #   --arch ARCH       Target arch: amd64/x86_64 or arm64/aarch64 (default: host)
 #   --out-dir DIR     Output directory (default: build/linux-packages)
 #   --skip-build      Reuse prebuilt meshmux binary and libmeshmux_go.so
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version="${MESHMUX_VERSION:-0.3.5}"
+version="${MESHMUX_VERSION:-0.3.6}"
 out_dir="$root/build/linux-packages"
 skip_build=0
 build_deb=1
@@ -171,12 +171,16 @@ EOF
         "$d2/DEBIAN" \
         "$d2/usr/bin" \
         "$d2/usr/lib/meshmux-gtk/meshmux_gtk" \
+        "$d2/usr/lib/meshmux-gtk/polkit" \
+        "$d2/usr/share/polkit-1/actions" \
         "$d2/usr/share/applications" \
         "$d2/usr/share/icons/hicolor/scalable/apps" \
         "$d2/usr/share/metainfo"
 
     install -m 0755 "$root/linux/gtk/meshmux-gtk" "$d2/usr/bin/meshmux-gtk"
     install -m 0644 "$root/linux/gtk"/meshmux_gtk/*.py "$d2/usr/lib/meshmux-gtk/meshmux_gtk/"
+    install -m 0755 "$root/packaging/linux"/polkit/meshmux-* "$d2/usr/lib/meshmux-gtk/polkit/"
+    install -m 0644 "$root/packaging/linux/dev.meshmux.policy" "$d2/usr/share/polkit-1/actions/dev.meshmux.policy"
     install -m 0644 "$root/linux/gtk/dev.meshmux.MeshMux.desktop" "$d2/usr/share/applications/dev.meshmux.MeshMux.desktop"
     install -m 0644 "$root/linux/gtk/dev.meshmux.MeshMux.svg" "$d2/usr/share/icons/hicolor/scalable/apps/dev.meshmux.MeshMux.svg"
     install -m 0644 "$root/linux/gtk/dev.meshmux.MeshMux.metainfo.xml" "$d2/usr/share/metainfo/dev.meshmux.MeshMux.metainfo.xml"
@@ -190,7 +194,7 @@ Maintainer: meshmux maintainers <maintainers@meshmux.dev>
 Installed-Size: ${installed_kb}
 Section: net
 Priority: optional
-Depends: meshmux, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Depends: meshmux, python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, pkexec, acl
 Homepage: https://github.com/meshmux/meshmux
 Description: Native GNOME / GTK4 + Libadwaita desktop client for meshmux
  Graphical client for managing multiple NetBird and Tailscale profiles,

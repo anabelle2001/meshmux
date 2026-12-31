@@ -26,6 +26,7 @@ def _check_imports() -> int:
     import meshmux_gtk.device_dialog  # noqa: F401
     import meshmux_gtk.dialogs  # noqa: F401
     import meshmux_gtk.exit_page  # noqa: F401
+    import meshmux_gtk.polkit  # noqa: F401
     import meshmux_gtk.window  # noqa: F401
 
     print(

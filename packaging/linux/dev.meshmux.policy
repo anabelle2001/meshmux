@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>meshmux</vendor>
+  <vendor_url>https://github.com/anabelle2001/meshmux</vendor_url>
+  <icon_name>dev.meshmux.MeshMux</icon_name>
+
+  <action id="dev.meshmux.start-service">
+    <description>Start meshmux.service</description>
+    <message>Elevation required to start meshmux.service</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/meshmux-gtk/polkit/meshmux-pk-start</annotate>
+  </action>
+
+  <action id="dev.meshmux.use-socket">
+    <description>Grant session access to /run/meshmux/control.sock</description>
+    <message>Elevation required to use /run/meshmux/control.sock</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/meshmux-gtk/polkit/meshmux-pk-socket</annotate>
+  </action>
+
+  <action id="dev.meshmux.start-and-use-socket">
+    <description>Start meshmux.service and grant session access to /run/meshmux/control.sock</description>
+    <message>Elevation required to start meshmux.service, use /run/meshmux/control.sock</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/meshmux-gtk/polkit/meshmux-pk-start-socket</annotate>
+  </action>
+
+  <action id="dev.meshmux.configure">
+    <description>Authenticate to configure meshmux</description>
+    <message>Elevation required to configure meshmux</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/meshmux-gtk/polkit/meshmux-pk-configure</annotate>
+  </action>
+
+  <action id="dev.meshmux.add-group">
+    <description>Add current user to the meshmux group</description>
+    <message>Elevation required to add your user to the "meshmux" group</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/meshmux-gtk/polkit/meshmux-pk-add-group</annotate>
+  </action>
+</policyconfig>

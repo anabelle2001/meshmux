@@ -751,6 +751,7 @@ class MeshmuxClient:
 @dataclass
 class GtkSettings:
     auto_ping_interval: int = 0
+    authenticate_on_launch: bool = False
 
     @classmethod
     def settings_path(cls) -> Path:
@@ -766,10 +767,19 @@ class GtkSettings:
         interval = data.get("auto_ping_interval", 0)
         if not isinstance(interval, int) or interval not in AUTO_PING_INTERVALS:
             interval = 0
-        return cls(auto_ping_interval=interval)
+        auth_launch = data.get("authenticate_on_launch", False)
+        if not isinstance(auth_launch, bool):
+            auth_launch = False
+        return cls(
+            auto_ping_interval=interval,
+            authenticate_on_launch=auth_launch,
+        )
 
     def save(self, path: Optional[Path] = None) -> None:
         target = path or self.settings_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"auto_ping_interval": self.auto_ping_interval}
+        payload = {
+            "auto_ping_interval": self.auto_ping_interval,
+            "authenticate_on_launch": self.authenticate_on_launch,
+        }
         target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
