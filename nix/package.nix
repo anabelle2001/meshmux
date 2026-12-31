@@ -55,7 +55,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "meshmux";
-  version = "0.1.0";
+  version = "0.3.6";
   src = lib.cleanSourceWith {
     src = ../core;
     filter = path: _: baseNameOf path != "target";

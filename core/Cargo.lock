@@ -420,7 +420,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "meshmux"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "libc",
  "serde",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "meshmux-daemon"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "clap",
  "getrandom",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "meshmux-go"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "meshmux",
  "serde",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "meshmux-host"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "meshmux",
  "meshmux-go",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "meshmux-jni"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "jni",
  "libc",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "meshmux-linux"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "clap",
  "crossterm",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "meshmux-windows"
-version = "0.1.0"
+version = "0.3.6"
 dependencies = [
  "clap",
  "meshmux",
